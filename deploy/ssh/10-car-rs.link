@@ -1,0 +1,6 @@
+[Match]
+Driver=cdc_ncm
+MACAddress=02:ca:00:00:00:01
+
+[Link]
+Name=carusb0

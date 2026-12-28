@@ -1,0 +1,23 @@
+#!/bin/sh
+# Root shell on the display, or run a command there. Goes over the USB network,
+# or over Wi-Fi with CAR_RS_IP set. Settings for your machines: deploy/local.env,
+# see deploy/local.env.example.
+set -eu
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+# shellcheck source=/dev/null
+[ ! -f "$here/../local.env" ] || . "$here/../local.env"
+host=${CAR_RS_IP:-10.77.0.2}
+via=${CAR_RS_JUMP:+$CAR_RS_JUMP -W %h:%p}
+case "$host" in
+    10.77.0.2) port=22 wait=180 ;;
+    *[!0-9.]*|.*|*..*|*.) echo "CAR_RS_IP must be an IPv4 address" >&2; exit 2 ;;
+    *)
+        port=2222 wait=15 via=
+        # Leave room for tunnel headers. Full-sized replies stall on some routes.
+        ! command -v socat > /dev/null || via='socat STDIO TCP4:%h:%p,mss=1152' ;;
+esac
+# Both sides are pinned: the display takes one key and must show its own.
+exec ssh -i "${CAR_RS_KEY:-$HOME/.ssh/id_ed25519}" -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+    -o UserKnownHostsFile="$here/../../target/secrets/known_hosts" -o HostKeyAlias=10.77.0.2 \
+    -o ConnectTimeout=$wait -o ServerAliveInterval=10 -o ServerAliveCountMax=3 \
+    -o ProxyCommand="${via:-none}" -p $port "root@$host" "$@"

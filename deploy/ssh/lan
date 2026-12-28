@@ -1,0 +1,10 @@
+#!/bin/sh
+# Use the private USB path to open or close one temporary key-only listener.
+set -eu
+cd "$(dirname "$0")"
+unset CAR_RS_IP
+case "${1:-}" in
+    start|stop) ;;
+    *) echo "usage: $0 start|stop" >&2; exit 2 ;;
+esac
+./connect "sh -s lan-$1" < ../wifi.sh

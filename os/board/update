@@ -1,0 +1,7 @@
+#!/bin/sh
+# Install target/t86ba/system.img into the inactive slot and restart into it.
+# The image brings its own UI, so one installed by update-ui goes away.
+# Uses USB SSH, or Wi-Fi with CAR_RS_IP set (enable Wi-Fi SSH on the display).
+set -eu
+cd "$(dirname "$0")/../.."
+./deploy/ssh/connect 'car-rs --update && rm -f /etc/car-rs && sync && { (sleep 1; reboot -f) >/dev/null 2>&1 & }' < target/t86ba/system.img

@@ -1,0 +1,32 @@
+/* wolfCrypt configuration for wpa_supplicant and hostapd, personal modes only */
+#ifndef CAR_USER_SETTINGS_H
+#define CAR_USER_SETTINGS_H
+#define WOLFCRYPT_ONLY
+#define SINGLE_THREADED
+#define NO_FILESYSTEM
+#define NO_DSA
+#define NO_DES3
+#define NO_PSK
+#define NO_OLD_TLS
+#define NO_WOLFSSL_MEMORY
+#define WOLFSSL_GETRANDOM
+#define NO_SIG_WRAPPER
+#define NO_ASN_TIME
+#define HAVE_ECC
+#define WC_RSA_BLINDING
+#define WOLFSSL_PUBLIC_MP
+#define WOLFSSL_PUBLIC_ECC_ADD_DBL
+#define ECC_TIMING_RESISTANT
+#define TFM_TIMING_RESISTANT
+#define HAVE_COMP_KEY
+#define HAVE_ECC384
+#define HAVE_AES_ECB
+#define HAVE_AES_KEYWRAP
+#define WOLFSSL_AES_DIRECT
+#define WOLFSSL_CMAC
+#define WOLFSSL_SHA384
+#define WOLFSSL_SHA512
+#define HAVE_HASHDRBG
+#define WC_NO_ASYNC_THREADING
+#define WOLFSSL_SMALL_STACK
+#endif

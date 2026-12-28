@@ -1,0 +1,27 @@
+#!/bin/sh
+# Build the small static ARM SSH server without needing the device's C SDK.
+set -eu
+cd "$(dirname "$0")/../.."
+repo=$PWD
+zig=$(command -v "${ZIG:-zig}")
+[ "$("$zig" version)" = 0.14.1 ] || { echo "Use Zig 0.14.1" >&2; exit 1; }
+dir=$(mktemp -d)
+trap 'rm -rf "$dir"' EXIT
+cd "$dir"
+archive=dropbear-2026.95.tar.bz2
+curl -fsSLo "$archive" "https://matt.ucc.asn.au/dropbear/releases/$archive"
+echo "931b8ed5e8f5493951af656bf0e52164e7cc49a073f8942fabb580472680ad36  $archive" | sha256sum -c -
+tar -xjf "$archive"
+cd dropbear-2026.95
+cp "$repo/deploy/ssh/localoptions.h" .
+export CC="$zig cc -target arm-linux-musleabihf -mcpu=cortex_a7 -mthumb"
+export AR="$zig ar" RANLIB="$zig ranlib"
+export CFLAGS="-Oz -ffunction-sections -fdata-sections"
+export LDFLAGS="-Wl,--gc-sections -s"
+./configure --host=arm-linux-musleabihf --enable-static --disable-zlib \
+    --disable-syslog --disable-lastlog --disable-utmp --disable-utmpx \
+    --disable-wtmp --disable-wtmpx --enable-bundled-libtom
+make -j4 PROGRAMS="dropbear dropbearkey" MULTI=1
+mkdir -p "$repo/target"
+# One file, dropbearkey is a link to it.
+install -m 755 dropbearmulti "$repo/target/dropbear"

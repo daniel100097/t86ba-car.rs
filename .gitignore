@@ -1,0 +1,7 @@
+/target/
+__pycache__/
+*.bin
+*.jffs2
+host_ed25519
+authorized_keys
+/deploy/local.env

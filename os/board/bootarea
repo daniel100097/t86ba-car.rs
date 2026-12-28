@@ -1,0 +1,45 @@
+#!/usr/bin/env python3
+"""Prepare the first 384 KiB of flash: keep boot0, start our loader instead of Linux.
+
+boot0 loads an Android boot image from 0x50000 and jumps to it. When its package
+contains OP-TEE it goes through that first. Renaming the entry makes boot0 start
+the image directly. The "misc" and "bootlogo" names go too, because boot0 would
+read our settings partition at their old offsets.
+"""
+import struct
+import sys
+from pathlib import Path
+
+boot = bytearray(Path(sys.argv[1]).read_bytes())
+loader = Path(sys.argv[2]).read_bytes()
+IMAGE, PACKAGE = 0x50000, 0x10000
+assert len(boot) == 0x60000
+if boot[4:12] != b"eGON.BT0" or boot[PACKAGE:PACKAGE + 13] != b"sunxi-package":
+    sys.exit("Unexpected boot area")
+
+
+def rename(offset: int, old: bytes, new: bytes) -> None:
+    now = bytes(boot[offset:offset + len(old)])
+    if now not in (old, new):
+        sys.exit(f"Unexpected data at {offset:#x}: {now!r}")
+    boot[offset:offset + len(old)] = new
+
+
+rename(PACKAGE + 0x40, b"optee\0", b"/ptee\0")
+info = PACKAGE + struct.unpack_from("<I", boot, PACKAGE + 0x40 + 2 * 0x170 + 0x40)[0]
+table = bytes(boot[info:info + 85])
+for name in (b"bootlogo@", b"misc@"):
+    if name in table:
+        boot[info + table.index(name)] &= 0xBF
+
+header = struct.pack("<8s10I", b"ANDROID!", len(loader), 0x40008000, 0, 0x41000000,
+                     0, 0x40F00000, 0x40000100, 2048, 0, 0).ljust(2048, b"\0")
+image = header + loader
+boot[IMAGE:] = image.ljust(0x10000, b"\xff")
+Path(sys.argv[3]).write_bytes(boot)
+# Flash can clear bits without an erase. Print the bytes that need it.
+old = Path(sys.argv[1]).read_bytes()
+for i in range(IMAGE):
+    if old[i] != boot[i]:
+        assert old[i] & boot[i] == boot[i]
+        print(i)

@@ -1,0 +1,52 @@
+diff --git a/chips/v831.c b/chips/v831.c
+index 36653bd..8be4ac2 100644
+--- a/chips/v831.c
++++ b/chips/v831.c
+@@ -1215,30 +1215,30 @@ static int chip_ddr(struct xfel_ctx_t * ctx, const char * type)
+ 		uint32_t dram_tpr12;
+ 		uint32_t dram_tpr13;
+ 	} dram_param = {
+-		.dram_clk		= 528,
+-		.dram_type		= 2,
+-		.dram_zq		= 0x000bf9,
+-		.dram_odt_en	= 0x00,
+-		.dram_para1		= 0x000000d2,
+-		.dram_para2		= 0x00000000,
+-		.dram_mr0		= 0x00000E73,
+-		.dram_mr1		= 0x02,
+-		.dram_mr2		= 0x0,
++		.dram_clk		= 0x318,
++		.dram_type		= 0x3,
++		.dram_zq		= 0xbfb,
++		.dram_odt_en	= 0x0,
++		.dram_para1		= 0x10d2,
++		.dram_para2		= 0x800000,
++		.dram_mr0		= 0x1c70,
++		.dram_mr1		= 0x2,
++		.dram_mr2		= 0x18,
+ 		.dram_mr3		= 0x0,
+-		.dram_tpr0		= 0x00471992,
+-		.dram_tpr1		= 0x0131A10C,
+-		.dram_tpr2		= 0x00057041,
+-		.dram_tpr3		= 0xB4787896,
++		.dram_tpr0		= 0x4a2195,
++		.dram_tpr1		= 0x2423190,
++		.dram_tpr2		= 0x8b061,
++		.dram_tpr3		= 0xb4787896,
+ 		.dram_tpr4		= 0x0,
+ 		.dram_tpr5		= 0x48484848,
+ 		.dram_tpr6		= 0x48,
+ 		.dram_tpr7		= 0x1621121e,
+ 		.dram_tpr8		= 0x0,
+ 		.dram_tpr9		= 0x0,
+-		.dram_tpr10		= 0x00000000,
+-		.dram_tpr11		= 0x00120000,
+-		.dram_tpr12		= 0x00000023,
+-		.dram_tpr13		= 0x34000900,
++		.dram_tpr10		= 0x0,
++		.dram_tpr11		= 0x540000,
++		.dram_tpr12		= 0x45,
++		.dram_tpr13		= 0xb4026903,
+ 	};
+ 	fel_write(ctx, 0x00022000, (void *)&dram_bin[0], sizeof(dram_bin));
+ 	fel_write(ctx, 0x00027400, (void *)&dram_param, sizeof(dram_param));

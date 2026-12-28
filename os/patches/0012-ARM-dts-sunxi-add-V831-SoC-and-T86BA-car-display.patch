@@ -1,0 +1,1005 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: car-rs <car-rs@localhost>
+Date: Mon, 28 Dec 2026 21:26:01 +0100
+Subject: [PATCH 12/19] ARM: dts: sunxi: add V831 SoC and T86BA car display
+
+The SoC file is based on the V831 device tree by Icenowy Zheng and the
+y623-mainline project.
+---
+ arch/arm/boot/dts/allwinner/Makefile          |   1 +
+ .../boot/dts/allwinner/sun8i-v831-t86ba.dts   | 298 ++++++++
+ arch/arm/boot/dts/allwinner/sun8i-v831.dtsi   | 668 ++++++++++++++++++
+ 3 files changed, 967 insertions(+)
+ create mode 100644 arch/arm/boot/dts/allwinner/sun8i-v831-t86ba.dts
+ create mode 100644 arch/arm/boot/dts/allwinner/sun8i-v831.dtsi
+
+diff --git a/arch/arm/boot/dts/allwinner/Makefile b/arch/arm/boot/dts/allwinner/Makefile
+index f71392a..88959e8 100644
+--- a/arch/arm/boot/dts/allwinner/Makefile
++++ b/arch/arm/boot/dts/allwinner/Makefile
+@@ -269,6 +269,7 @@ dtb-$(CONFIG_MACH_SUN8I) += \
+ 	sun8i-v3s-licheepi-zero.dtb \
+ 	sun8i-v3s-licheepi-zero-dock.dtb \
+ 	sun8i-v3s-netcube-kumquat.dtb \
++	sun8i-v831-t86ba.dtb \
+ 	sun8i-v40-bananapi-m2-berry.dtb
+ sun8i-h2-plus-orangepi-zero-interface-board-dtbs += \
+ 	sun8i-h2-plus-orangepi-zero.dtb sun8i-orangepi-zero-interface-board.dtbo
+diff --git a/arch/arm/boot/dts/allwinner/sun8i-v831-t86ba.dts b/arch/arm/boot/dts/allwinner/sun8i-v831-t86ba.dts
+new file mode 100644
+index 0000000..289903d
+--- /dev/null
++++ b/arch/arm/boot/dts/allwinner/sun8i-v831-t86ba.dts
+@@ -0,0 +1,298 @@
++// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
++/*
++ * T86BA 1024x600 car display (PND 7), Allwinner V831/V833 with 128 MiB DDR3.
++ * Wiring comes from the stock device tree and register state.
++ */
++/dts-v1/;
++
++#include "sun8i-v831.dtsi"
++
++#include <dt-bindings/gpio/gpio.h>
++#include <dt-bindings/interrupt-controller/irq.h>
++
++/ {
++	model = "T86BA car display";
++	compatible = "car-rs,t86ba", "allwinner,sun8i-v831";
++
++	aliases {
++		serial0 = &uart0;
++		serial2 = &uart2;
++		mmc0 = &mmc0;
++		mmc1 = &mmc1;
++	};
++
++	chosen {
++		stdout-path = "serial0:115200n8";
++	};
++
++	memory@40000000 {
++		device_type = "memory";
++		reg = <0x40000000 0x08000000>;
++	};
++
++	reserved-memory {
++		#address-cells = <1>;
++		#size-cells = <1>;
++		ranges;
++
++		/*
++		 * Both regions survive a watchdog reset. They run to the end of RAM
++		 * because a hole inside a 2 MiB block breaks the lowmem mapping.
++		 */
++		ramoops@47fb0000 {
++			compatible = "ramoops";
++			reg = <0x47fb0000 0x40000>;
++			record-size = <0x10000>;
++			console-size = <0x20000>;
++			ftrace-size = <0>;
++			pmsg-size = <0>;
++			no-map;
++		};
++
++		/* earlycon=ram,mmio32,0x47ff0000 */
++		early-log@47ff0000 {
++			reg = <0x47ff0000 0x10000>;
++			no-map;
++		};
++	};
++
++	backlight: backlight {
++		compatible = "pwm-backlight";
++		pwms = <&pwm 9 41667 0>;
++		brightness-levels = <0 255>;
++		num-interpolated-steps = <255>;
++		default-brightness-level = <200>;
++		power-supply = <&reg_3v3>;
++	};
++
++	reg_3v3: regulator-3v3 {
++		compatible = "regulator-fixed";
++		regulator-name = "vcc-3v3";
++		regulator-min-microvolt = <3300000>;
++		regulator-max-microvolt = <3300000>;
++		regulator-always-on;
++	};
++
++	sound {
++		compatible = "simple-audio-card";
++		simple-audio-card,name = "ES8388";
++		simple-audio-card,format = "i2s";
++		simple-audio-card,mclk-fs = <256>;
++		simple-audio-card,widgets = "Headphone", "Output 1",
++					    "Headphone", "Output 2";
++		simple-audio-card,routing = "Output 1", "LOUT1",
++					    "Output 1", "ROUT1",
++					    "Output 2", "LOUT2",
++					    "Output 2", "ROUT2";
++
++		simple-audio-card,cpu {
++			sound-dai = <&i2s1>;
++		};
++
++		simple-audio-card,codec {
++			sound-dai = <&es8388>;
++		};
++	};
++
++	wifi_pwrseq: pwrseq {
++		compatible = "mmc-pwrseq-simple";
++		reset-gpios = <&pio 2 9 GPIO_ACTIVE_LOW>; /* PC9 */
++		post-power-on-delay-ms = <100>;
++	};
++};
++
++&codec {
++	allwinner,pa-gpios = <&r_pio 0 3 GPIO_ACTIVE_HIGH>; /* PL3 */
++	status = "okay";
++};
++
++&de {
++	status = "okay";
++};
++
++&dsi {
++	status = "okay";
++
++	panel@0 {
++		compatible = "car-rs,t86ba-panel";
++		reg = <0>;
++		backlight = <&backlight>;
++		reset-gpios = <&pio 7 15 GPIO_ACTIVE_LOW>; /* PH15 */
++
++		port {
++			panel_in_dsi: endpoint {
++				remote-endpoint = <&dsi_out_panel>;
++			};
++		};
++	};
++};
++
++&dsi_out {
++	dsi_out_panel: endpoint {
++		remote-endpoint = <&panel_in_dsi>;
++	};
++};
++
++&i2c0 {
++	pinctrl-names = "default";
++	pinctrl-0 = <&i2c0_pe_pins>;
++	status = "okay";
++
++	es8388: codec@10 {
++		compatible = "everest,es8388";
++		reg = <0x10>;
++		clocks = <&ccu CLK_I2S1>;
++		assigned-clocks = <&ccu CLK_I2S1>;
++		assigned-clock-rates = <24576000>;
++		DVDD-supply = <&reg_3v3>;
++		AVDD-supply = <&reg_3v3>;
++		PVDD-supply = <&reg_3v3>;
++		HPVDD-supply = <&reg_3v3>;
++		#sound-dai-cells = <0>;
++	};
++};
++
++&i2c3 {
++	pinctrl-names = "default";
++	pinctrl-0 = <&i2c3_ph_pins>;
++	status = "okay";
++
++	touchscreen@5d {
++		compatible = "goodix,gt911";
++		reg = <0x5d>;
++		interrupt-parent = <&r_pio>;
++		interrupts = <0 2 IRQ_TYPE_EDGE_FALLING>; /* PL2 */
++		irq-gpios = <&r_pio 0 2 GPIO_ACTIVE_HIGH>;
++		reset-gpios = <&r_pio 0 4 GPIO_ACTIVE_HIGH>; /* PL4 */
++		AVDD28-supply = <&reg_3v3>;
++		VDDIO-supply = <&reg_3v3>;
++	};
++};
++
++&i2s1 {
++	pinctrl-names = "default";
++	pinctrl-0 = <&i2s1_pd_pins>;
++	status = "okay";
++};
++
++&mmc0 {
++	vmmc-supply = <&reg_3v3>;
++	bus-width = <4>;
++	broken-cd;
++	status = "okay";
++};
++
++&mmc1 {
++	vmmc-supply = <&reg_3v3>;
++	mmc-pwrseq = <&wifi_pwrseq>;
++	bus-width = <4>;
++	non-removable;
++	keep-power-in-suspend;
++	status = "okay";
++};
++
++&pio {
++	pwr-hold-hog {
++		gpio-hog;
++		gpios = <4 21 GPIO_ACTIVE_HIGH>; /* PE21, low on stock */
++		output-low;
++		line-name = "pwr-hold";
++	};
++};
++
++/* PD22, PC6-PC11, PE20-PE21 and PH15 are bonded out here like on the V833. */
++&pio {
++	compatible = "allwinner,sun8i-v833-pinctrl";
++};
++
++&pwm {
++	pinctrl-names = "default";
++	pinctrl-0 = <&pwm9_pin>;
++	status = "okay";
++};
++
++&r_i2c {
++	status = "okay";
++};
++
++&spi0 {
++	pinctrl-names = "default";
++	pinctrl-0 = <&spi0_qspi_pins>, <&spi0_cs_pin>;
++	status = "okay";
++
++	flash@0 {
++		compatible = "jedec,spi-nor";
++		reg = <0>;
++		spi-max-frequency = <50000000>;
++
++		/*
++		 * The order gives the mtdblock numbers used by os/loader. A slot
++		 * holds its header, kernel, device tree and root filesystem.
++		 */
++		partitions {
++			compatible = "fixed-partitions";
++			#address-cells = <1>;
++			#size-cells = <1>;
++
++			partition@0 {
++				label = "boot";
++				reg = <0x0 0x60000>;
++				read-only;
++			};
++
++			partition@60000 {
++				label = "slot-a";
++				reg = <0x60000 0x750000>;
++			};
++
++			partition@7b0000 {
++				label = "slot-b";
++				reg = <0x7b0000 0x750000>;
++			};
++
++			partition@360000 {
++				label = "rootfs-a";
++				reg = <0x360000 0x450000>;
++				read-only;
++			};
++
++			partition@ab0000 {
++				label = "rootfs-b";
++				reg = <0xab0000 0x450000>;
++				read-only;
++			};
++
++			partition@f00000 {
++				label = "data";
++				reg = <0xf00000 0x100000>;
++			};
++		};
++	};
++};
++
++&uart0 {
++	pinctrl-names = "default";
++	pinctrl-0 = <&uart0_ph9_ph10_pins>;
++	status = "okay";
++};
++
++&uart2 {
++	pinctrl-names = "default";
++	pinctrl-0 = <&uart2_ph_pins>;
++	uart-has-rtscts;
++	status = "okay";
++
++	bluetooth {
++		compatible = "realtek,rtl8723fs-bt";
++		enable-gpios = <&pio 7 0 GPIO_ACTIVE_HIGH>; /* PH0 */
++	};
++};
++
++&usb_otg {
++	dr_mode = "peripheral";
++	status = "okay";
++};
++
++&usbphy {
++	status = "okay";
++};
+diff --git a/arch/arm/boot/dts/allwinner/sun8i-v831.dtsi b/arch/arm/boot/dts/allwinner/sun8i-v831.dtsi
+new file mode 100644
+index 0000000..03d2036
+--- /dev/null
++++ b/arch/arm/boot/dts/allwinner/sun8i-v831.dtsi
+@@ -0,0 +1,668 @@
++// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
++/*
++ * Copyright (C) 2020 Icenowy Zheng <icenowy@aosc.io>
++ */
++
++#include <dt-bindings/interrupt-controller/arm-gic.h>
++#include <dt-bindings/clock/sun8i-v833-ccu.h>
++#include <dt-bindings/reset/sun8i-v833-ccu.h>
++#include <dt-bindings/clock/sun50i-h6-r-ccu.h>
++#include <dt-bindings/clock/sun8i-de2.h>
++#include <dt-bindings/reset/sun8i-de2.h>
++#include <dt-bindings/reset/sun50i-h6-r-ccu.h>
++
++/ {
++	interrupt-parent = <&gic>;
++	#address-cells = <1>;
++	#size-cells = <1>;
++
++	cpus {
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		cpu@0 {
++			compatible = "arm,cortex-a7";
++			device_type = "cpu";
++			reg = <0>;
++			clocks = <&ccu CLK_CPUX>;
++		};
++	};
++
++	de: display-engine {
++		compatible = "allwinner,sun8i-v831-display-engine";
++		allwinner,pipelines = <&mixer0>;
++		status = "disabled";
++	};
++
++	osc24M: osc24M_clk {
++		#clock-cells = <0>;
++		compatible = "fixed-clock";
++		clock-frequency = <24000000>;
++		clock-output-names = "osc24M";
++	};
++
++	timer {
++		compatible = "arm,armv7-timer";
++		clock-frequency = <24000000>;
++		interrupts = <GIC_PPI 13
++			(GIC_CPU_MASK_SIMPLE(4) | IRQ_TYPE_LEVEL_HIGH)>,
++			     <GIC_PPI 14
++			(GIC_CPU_MASK_SIMPLE(4) | IRQ_TYPE_LEVEL_HIGH)>,
++			     <GIC_PPI 11
++			(GIC_CPU_MASK_SIMPLE(4) | IRQ_TYPE_LEVEL_HIGH)>,
++			     <GIC_PPI 10
++			(GIC_CPU_MASK_SIMPLE(4) | IRQ_TYPE_LEVEL_HIGH)>;
++	};
++
++	soc {
++		compatible = "simple-bus";
++		#address-cells = <1>;
++		#size-cells = <1>;
++		ranges;
++
++		display_clocks: clock@1000000 {
++			compatible = "allwinner,sun8i-v831-de2-clk",
++				     "allwinner,sun50i-h5-de2-clk";
++			reg = <0x01000000 0x10000>;
++			clocks = <&ccu CLK_BUS_DE>, <&ccu CLK_DE>;
++			clock-names = "bus", "mod";
++			resets = <&ccu RST_BUS_DE>;
++			#clock-cells = <1>;
++			#reset-cells = <1>;
++		};
++
++		mixer0: mixer@1100000 {
++			compatible = "allwinner,sun8i-v831-de2-mixer";
++			reg = <0x01100000 0x100000>;
++			clocks = <&display_clocks CLK_BUS_MIXER0>,
++				 <&display_clocks CLK_MIXER0>;
++			clock-names = "bus", "mod";
++			resets = <&display_clocks RST_MIXER0>;
++
++			ports {
++				#address-cells = <1>;
++				#size-cells = <0>;
++
++				port@1 {
++					reg = <1>;
++
++					mixer0_out_tcon_top: endpoint {
++						remote-endpoint = <&tcon_top_in_mixer0>;
++					};
++				};
++			};
++		};
++
++		tcon_top: tcon-top@6510000 {
++			compatible = "allwinner,sun8i-v831-tcon-top";
++			reg = <0x06510000 0x1000>;
++			clocks = <&ccu CLK_BUS_TCON_TOP>;
++			clock-names = "bus";
++			resets = <&ccu RST_BUS_TCON_TOP>;
++
++			ports {
++				#address-cells = <1>;
++				#size-cells = <0>;
++
++				port@0 {
++					reg = <0>;
++
++					tcon_top_in_mixer0: endpoint {
++						remote-endpoint = <&mixer0_out_tcon_top>;
++					};
++				};
++
++				port@1 {
++					reg = <1>;
++					#address-cells = <1>;
++					#size-cells = <0>;
++
++					tcon_top_out_tcon: endpoint@0 {
++						reg = <0>;
++						remote-endpoint = <&tcon_in_tcon_top>;
++					};
++				};
++			};
++		};
++
++		tcon_lcd0: lcd-controller@6511000 {
++			compatible = "allwinner,sun8i-v831-tcon-lcd",
++				     "allwinner,sun20i-d1-tcon-lcd";
++			reg = <0x06511000 0x1000>;
++			interrupts = <GIC_SPI 62 IRQ_TYPE_LEVEL_HIGH>;
++			clocks = <&ccu CLK_BUS_TCON_LCD0>, <&ccu CLK_TCON_LCD0>;
++			clock-names = "ahb", "tcon-ch0";
++			clock-output-names = "tcon-pixel-clock";
++			#clock-cells = <0>;
++			resets = <&ccu RST_BUS_TCON_LCD0>;
++			reset-names = "lcd";
++
++			ports {
++				#address-cells = <1>;
++				#size-cells = <0>;
++
++				port@0 {
++					reg = <0>;
++					#address-cells = <1>;
++					#size-cells = <0>;
++
++					tcon_in_tcon_top: endpoint@0 {
++						reg = <0>;
++						remote-endpoint = <&tcon_top_out_tcon>;
++					};
++				};
++
++				tcon_out: port@1 {
++					reg = <1>;
++					#address-cells = <1>;
++					#size-cells = <0>;
++
++					tcon_out_dsi: endpoint@0 {
++						reg = <0>;
++						remote-endpoint = <&dsi_in_tcon>;
++					};
++				};
++			};
++		};
++
++		dsi: dsi@6504000 {
++			compatible = "allwinner,sun8i-v831-mipi-dsi";
++			reg = <0x06504000 0x1000>;
++			interrupts = <GIC_SPI 63 IRQ_TYPE_LEVEL_HIGH>;
++			clocks = <&ccu CLK_BUS_MIPI_DSI>,
++				 <&ccu CLK_MIPI_DSI_HOST0>,
++				 <&ccu CLK_MIPI_DSI_DPHY0_HS>;
++			clock-names = "bus", "host", "phy";
++			assigned-clocks = <&ccu CLK_MIPI_DSI_HOST0>;
++			assigned-clock-parents = <&osc24M>;
++			resets = <&ccu RST_BUS_MIPI_DSI>;
++			#address-cells = <1>;
++			#size-cells = <0>;
++			status = "disabled";
++
++			ports {
++				#address-cells = <1>;
++				#size-cells = <0>;
++
++				port@0 {
++					reg = <0>;
++
++					dsi_in_tcon: endpoint {
++						remote-endpoint = <&tcon_out_dsi>;
++					};
++				};
++
++				dsi_out: port@1 {
++					reg = <1>;
++				};
++			};
++		};
++
++		ccu: clock@3001000 {
++			compatible = "allwinner,sun8i-v833-ccu";
++			reg = <0x03001000 0x1000>;
++			clocks = <&osc24M>, <&rtc 0>, <&rtc 2>;
++			clock-names = "hosc", "losc", "iosc";
++			#clock-cells = <1>;
++			#reset-cells = <1>;
++		};
++
++		ve: video-codec@1c0e000 {
++			compatible = "allwinner,sun8i-v831-video-engine";
++			reg = <0x01c0e000 0x1000>,
++			      <0x03000000 0x10>;	/* SRAM ctrl (VE remap) */
++			reg-names = "ve", "sram";
++			clocks = <&ccu CLK_BUS_VE>, <&ccu CLK_VE>,
++				 <&ccu CLK_MBUS_VE>;
++			clock-names = "ahb", "mod", "ram";
++			resets = <&ccu RST_BUS_VE>;
++			interrupts = <GIC_SPI 25 IRQ_TYPE_LEVEL_HIGH>;
++			assigned-clocks = <&ccu CLK_VE>;
++			assigned-clock-parents = <&ccu CLK_PLL_PERIPH0>;
++			assigned-clock-rates = <300000000>;
++		};
++
++		iommu: iommu@30f0000 {
++			compatible = "allwinner,sun8i-v831-iommu",
++				     "allwinner,sun50i-h6-iommu";
++			reg = <0x030f0000 0x1000>;
++			interrupts = <GIC_SPI 95 IRQ_TYPE_LEVEL_HIGH>;
++			clocks = <&ccu CLK_BUS_IOMMU>;
++			resets = <&ccu RST_BUS_IOMMU>;
++			#iommu-cells = <1>;
++		};
++
++		watchdog: watchdog@30090a0 {
++			compatible = "allwinner,sun8i-v831-wdt",
++				     "allwinner,sun6i-a31-wdt";
++			reg = <0x030090a0 0x20>;
++			interrupts = <GIC_SPI 14 IRQ_TYPE_LEVEL_HIGH>;
++			clocks = <&osc24M>;
++		};
++
++		dma: dma-controller@3002000 {
++			compatible = "allwinner,sun8i-v831-dma",
++				     "allwinner,sun50i-h6-dma";
++			reg = <0x03002000 0x1000>;
++			interrupts = <GIC_SPI 10 IRQ_TYPE_LEVEL_HIGH>;
++			clocks = <&ccu CLK_BUS_DMA>, <&ccu CLK_MBUS_DMA>;
++			clock-names = "bus", "mbus";
++			resets = <&ccu RST_BUS_DMA>;
++			dma-channels = <16>;
++			dma-requests = <49>;
++			#dma-cells = <1>;
++		};
++
++		i2s0: i2s@5090000 {
++			compatible = "allwinner,sun8i-v831-i2s",
++				     "allwinner,sun50i-r329-i2s";
++			reg = <0x05090000 0x1000>;
++			interrupts = <GIC_SPI 29 IRQ_TYPE_LEVEL_HIGH>;
++			clocks = <&ccu CLK_BUS_I2S0>, <&ccu CLK_I2S0>;
++			clock-names = "apb", "mod";
++			resets = <&ccu RST_BUS_I2S0>;
++			dmas = <&dma 3>, <&dma 3>;
++			dma-names = "rx", "tx";
++			#sound-dai-cells = <0>;
++			status = "disabled";
++		};
++
++		i2s1: i2s@5091000 {
++			compatible = "allwinner,sun8i-v831-i2s",
++				     "allwinner,sun50i-r329-i2s";
++			reg = <0x05091000 0x1000>;
++			interrupts = <GIC_SPI 30 IRQ_TYPE_LEVEL_HIGH>;
++			clocks = <&ccu CLK_BUS_I2S1>, <&ccu CLK_I2S1>;
++			clock-names = "apb", "mod";
++			resets = <&ccu RST_BUS_I2S1>;
++			dmas = <&dma 4>, <&dma 4>;
++			dma-names = "rx", "tx";
++			#sound-dai-cells = <0>;
++			status = "disabled";
++		};
++
++		codec: codec@5096000 {
++			compatible = "allwinner,sun8i-v831-codec";
++			/* vendor DT says 0x320, but BIAS_ANA_CTL sits at 0x320 */
++			reg = <0x05096000 0x400>;
++			clocks = <&ccu CLK_BUS_AUDIO_CODEC>,
++				 <&ccu CLK_AUDIO_CODEC_1X>;
++			clock-names = "bus", "mod";
++			resets = <&ccu RST_BUS_AUDIO_CODEC>;
++			dmas = <&dma 6>, <&dma 6>;
++			dma-names = "tx", "rx";
++			status = "disabled";
++		};
++
++		pio: pinctrl@300b000 {
++			compatible = "allwinner,sun8i-v831-pinctrl";
++			reg = <0x0300b000 0x400>;
++			interrupts = <GIC_SPI 67 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 68 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 69 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 70 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 71 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 72 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 73 IRQ_TYPE_LEVEL_HIGH>;
++			clocks = <&ccu CLK_APB1>, <&osc24M>, <&rtc 0>;
++			clock-names = "apb", "hosc", "losc";
++			gpio-controller;
++			#gpio-cells = <3>;
++			interrupt-controller;
++			#interrupt-cells = <3>;
++
++			mmc0_pins: mmc0-pins {
++				pins = "PF0", "PF1", "PF2", "PF3",
++				       "PF4", "PF5";
++				function = "mmc0";
++				drive-strength = <30>;
++				bias-pull-up;
++			};
++
++			/omit-if-no-ref/
++			mmc1_pins: mmc1-pins {
++				pins = "PG0", "PG1", "PG2", "PG3",
++				       "PG4", "PG5";
++				function = "mmc1";
++				drive-strength = <30>;
++				bias-pull-up;
++			};
++
++			/omit-if-no-ref/
++			spi0_qspi_pins: spi0-qspi-pins {
++				pins = "PC0", "PC2", "PC3", "PC4", "PC5";
++				function = "spi0";
++			};
++
++			/omit-if-no-ref/
++			spi0_cs_pin: spi0-cs-pin {
++				pins = "PC1";
++				function = "spi0";
++			};
++
++			/omit-if-no-ref/
++			i2c1_pi_pins: i2c1-pi-pins {
++				pins = "PI1", "PI2";
++				function = "i2c1";
++			};
++
++			/omit-if-no-ref/
++			i2c0_pe_pins: i2c0-pe-pins {
++				pins = "PE16", "PE17";
++				function = "i2c0";
++			};
++
++			/omit-if-no-ref/
++			i2c3_ph_pins: i2c3-ph-pins {
++				pins = "PH13", "PH14";
++				function = "i2c3";
++			};
++
++			/omit-if-no-ref/
++			i2s0_ph_pins: i2s0-ph-pins {
++				pins = "PH1", "PH2", "PH3", "PH4";
++				function = "i2s0";
++			};
++
++			/omit-if-no-ref/
++			i2s1_pd_pins: i2s1-pd-pins {
++				pins = "PD10", "PD11", "PD12", "PD13", "PD17";
++				function = "i2s1";
++			};
++
++			/omit-if-no-ref/
++			pwm9_pin: pwm9-pin {
++				pins = "PD22";
++				function = "pwm";
++			};
++
++			/omit-if-no-ref/
++			uart2_ph_pins: uart2-ph-pins {
++				pins = "PH5", "PH6", "PH7", "PH8";
++				function = "uart2";
++				bias-pull-up;
++			};
++
++			uart0_ph9_ph10_pins: uart0-ph9-ph10-pins {
++				pins = "PH9", "PH10";
++				function = "uart0";
++				/* RX floats when no adapter is attached -> noise flood */
++				bias-pull-up;
++			};
++		};
++
++		gic: interrupt-controller@3021000 {
++			compatible = "arm,gic-400";
++			reg = <0x03021000 0x1000>,
++			      <0x03022000 0x2000>,
++			      <0x03024000 0x2000>,
++			      <0x03026000 0x2000>;
++			interrupts = <GIC_PPI 9 (GIC_CPU_MASK_SIMPLE(4) | IRQ_TYPE_LEVEL_HIGH)>;
++			interrupt-controller;
++			#interrupt-cells = <3>;
++		};
++
++		mmc0: mmc@4020000 {
++			compatible = "allwinner,sun8i-v831-mmc",
++				     "allwinner,sun50i-a64-mmc";
++			reg = <0x04020000 0x1000>;
++			clocks = <&ccu CLK_BUS_MMC0>, <&ccu CLK_MMC0>;
++			clock-names = "ahb", "mmc";
++			resets = <&ccu RST_BUS_MMC0>;
++			reset-names = "ahb";
++			interrupts = <GIC_SPI 46 IRQ_TYPE_LEVEL_HIGH>;
++			pinctrl-names = "default";
++			pinctrl-0 = <&mmc0_pins>;
++			status = "disabled";
++			#address-cells = <1>;
++			#size-cells = <0>;
++		};
++
++		mmc1: mmc@4021000 {
++			compatible = "allwinner,sun8i-v831-mmc",
++				     "allwinner,sun50i-a64-mmc";
++			reg = <0x04021000 0x1000>;
++			clocks = <&ccu CLK_BUS_MMC1>, <&ccu CLK_MMC1>;
++			clock-names = "ahb", "mmc";
++			resets = <&ccu RST_BUS_MMC1>;
++			reset-names = "ahb";
++			interrupts = <GIC_SPI 47 IRQ_TYPE_LEVEL_HIGH>;
++			pinctrl-names = "default";
++			pinctrl-0 = <&mmc1_pins>;
++			status = "disabled";
++			#address-cells = <1>;
++			#size-cells = <0>;
++		};
++
++		uart0: serial@5000000 {
++			compatible = "snps,dw-apb-uart";
++			reg = <0x05000000 0x400>;
++			interrupts = <GIC_SPI 49 IRQ_TYPE_LEVEL_HIGH>;
++			reg-shift = <2>;
++			reg-io-width = <4>;
++			clocks = <&ccu CLK_BUS_UART0>;
++			resets = <&ccu RST_BUS_UART0>;
++			status = "disabled";
++		};
++
++		uart1: serial@5000400 {
++			compatible = "snps,dw-apb-uart";
++			reg = <0x05000400 0x400>;
++			interrupts = <GIC_SPI 50 IRQ_TYPE_LEVEL_HIGH>;
++			reg-shift = <2>;
++			reg-io-width = <4>;
++			clocks = <&ccu CLK_BUS_UART1>;
++			resets = <&ccu RST_BUS_UART1>;
++			status = "disabled";
++		};
++
++		uart2: serial@5000800 {
++			compatible = "snps,dw-apb-uart";
++			reg = <0x05000800 0x400>;
++			interrupts = <GIC_SPI 51 IRQ_TYPE_LEVEL_HIGH>;
++			reg-shift = <2>;
++			reg-io-width = <4>;
++			clocks = <&ccu CLK_BUS_UART2>;
++			resets = <&ccu RST_BUS_UART2>;
++			status = "disabled";
++		};
++
++		uart3: serial@5000c00 {
++			compatible = "snps,dw-apb-uart";
++			reg = <0x05000c00 0x400>;
++			interrupts = <GIC_SPI 52 IRQ_TYPE_LEVEL_HIGH>;
++			reg-shift = <2>;
++			reg-io-width = <4>;
++			clocks = <&ccu CLK_BUS_UART3>;
++			resets = <&ccu RST_BUS_UART3>;
++			status = "disabled";
++		};
++
++		i2c0: i2c@5002000 {
++			compatible = "allwinner,sun8i-v831-i2c",
++				     "allwinner,sun6i-a31-i2c";
++			reg = <0x05002000 0x400>;
++			interrupts = <GIC_SPI 41 IRQ_TYPE_LEVEL_HIGH>;
++			clocks = <&ccu CLK_BUS_I2C0>;
++			resets = <&ccu RST_BUS_I2C0>;
++			status = "disabled";
++			#address-cells = <1>;
++			#size-cells = <0>;
++		};
++
++		i2c1: i2c@5002400 {
++			compatible = "allwinner,sun8i-v831-i2c",
++				     "allwinner,sun6i-a31-i2c";
++			reg = <0x05002400 0x400>;
++			interrupts = <GIC_SPI 42 IRQ_TYPE_LEVEL_HIGH>;
++			clocks = <&ccu CLK_BUS_I2C1>;
++			resets = <&ccu RST_BUS_I2C1>;
++			status = "disabled";
++			#address-cells = <1>;
++			#size-cells = <0>;
++		};
++
++		i2c2: i2c@5002800 {
++			compatible = "allwinner,sun8i-v831-i2c",
++				     "allwinner,sun6i-a31-i2c";
++			reg = <0x05002800 0x400>;
++			interrupts = <GIC_SPI 43 IRQ_TYPE_LEVEL_HIGH>;
++			clocks = <&ccu CLK_BUS_I2C2>;
++			resets = <&ccu RST_BUS_I2C2>;
++			status = "disabled";
++			#address-cells = <1>;
++			#size-cells = <0>;
++		};
++
++		i2c3: i2c@5002c00 {
++			compatible = "allwinner,sun8i-v831-i2c",
++				     "allwinner,sun6i-a31-i2c";
++			reg = <0x05002c00 0x400>;
++			interrupts = <GIC_SPI 44 IRQ_TYPE_LEVEL_HIGH>;
++			clocks = <&ccu CLK_BUS_I2C3>;
++			resets = <&ccu RST_BUS_I2C3>;
++			status = "disabled";
++			#address-cells = <1>;
++			#size-cells = <0>;
++		};
++
++		spi0: spi@5010000 {
++			compatible = "allwinner,sun8i-v831-spi",
++				     "allwinner,sun50i-h6-spi",
++				     "allwinner,sun8i-h3-spi";
++			reg = <0x05010000 0x1000>;
++			interrupts = <GIC_SPI 54 IRQ_TYPE_LEVEL_HIGH>;
++			clocks = <&ccu CLK_BUS_SPI0>, <&ccu CLK_SPI0>;
++			clock-names = "ahb", "mod";
++			resets = <&ccu RST_BUS_SPI0>;
++			status = "disabled";
++			#address-cells = <1>;
++			#size-cells = <0>;
++		};
++
++		spi1: spi@5011000 {
++			compatible = "allwinner,sun8i-v831-spi",
++				     "allwinner,sun50i-h6-spi",
++				     "allwinner,sun8i-h3-spi";
++			reg = <0x05011000 0x1000>;
++			interrupts = <GIC_SPI 55 IRQ_TYPE_LEVEL_HIGH>;
++			clocks = <&ccu CLK_BUS_SPI1>, <&ccu CLK_SPI1>;
++			clock-names = "ahb", "mod";
++			resets = <&ccu RST_BUS_SPI1>;
++			status = "disabled";
++			#address-cells = <1>;
++			#size-cells = <0>;
++		};
++
++		usb_otg: usb@5100000 {
++			compatible = "allwinner,sun8i-v831-musb",
++				     "allwinner,sun8i-a33-musb";
++			reg = <0x05100000 0x400>;
++			interrupts = <GIC_SPI 64 IRQ_TYPE_LEVEL_HIGH>;
++			interrupt-names = "mc";
++			clocks = <&ccu CLK_BUS_OTG>;
++			resets = <&ccu RST_BUS_OTG>;
++			extcon = <&usbphy 0>;
++			phys = <&usbphy 0>;
++			phy-names = "usb";
++			status = "disabled";
++		};
++
++		usbphy: phy@5100400 {
++			compatible = "allwinner,sun8i-v831-usb-phy";
++			reg = <0x05100400 0x100>,
++			      <0x05101800 0x100>;
++			reg-names = "phy_ctrl", "pmu0";
++			clocks = <&ccu CLK_USB_PHY0>;
++			clock-names = "usb0_phy";
++			resets = <&ccu RST_USB_PHY0>;
++			reset-names = "usb0_reset";
++			#phy-cells = <1>;
++			status = "disabled";
++		};
++
++		ehci0: usb@5101000 {
++			compatible = "allwinner,sun8i-v831-ehci", "generic-ehci";
++			reg = <0x05101000 0x100>;
++			interrupts = <GIC_SPI 65 IRQ_TYPE_LEVEL_HIGH>;
++			clocks = <&ccu CLK_BUS_OHCI0>, <&ccu CLK_BUS_EHCI0>,
++				 <&ccu CLK_USB_OHCI0>;
++			resets = <&ccu RST_BUS_OHCI0>, <&ccu RST_BUS_EHCI0>;
++			phys = <&usbphy 0>;
++			phy-names = "usb";
++			status = "disabled";
++		};
++
++		ohci0: usb@5101400 {
++			compatible = "allwinner,sun8i-v831-ohci", "generic-ohci";
++			reg = <0x05101400 0x100>;
++			interrupts = <GIC_SPI 66 IRQ_TYPE_LEVEL_HIGH>;
++			clocks = <&ccu CLK_BUS_OHCI0>, <&ccu CLK_USB_OHCI0>;
++			resets = <&ccu RST_BUS_OHCI0>;
++			phys = <&usbphy 0>;
++			phy-names = "usb";
++			status = "disabled";
++		};
++
++		pwm: pwm@300a000 {
++			compatible = "allwinner,sun8i-v831-pwm";
++			reg = <0x0300a000 0x400>;
++			clocks = <&ccu CLK_BUS_PWM>, <&osc24M>;
++			clock-names = "bus", "mod";
++			resets = <&ccu RST_BUS_PWM>;
++			#pwm-cells = <3>;
++			status = "disabled";
++		};
++
++		r_ccu: clock@7010000 {
++			compatible = "allwinner,sun8i-v831-r-ccu",
++				     "allwinner,sun50i-h6-r-ccu";
++			reg = <0x07010000 0x400>;
++			clocks = <&osc24M>, <&rtc 0>, <&rtc 2>,
++				 <&ccu CLK_PLL_PERIPH0>;
++			clock-names = "hosc", "losc", "iosc", "pll-periph";
++			#clock-cells = <1>;
++			#reset-cells = <1>;
++		};
++
++		r_pio: pinctrl@7022000 {
++			compatible = "allwinner,sun8i-v831-r-pinctrl";
++			reg = <0x07022000 0x400>;
++			interrupts = <GIC_SPI 106 IRQ_TYPE_LEVEL_HIGH>;
++			clocks = <&r_ccu CLK_R_APB1>, <&osc24M>, <&rtc 0>;
++			clock-names = "apb", "hosc", "losc";
++			gpio-controller;
++			#gpio-cells = <3>;
++			interrupt-controller;
++			#interrupt-cells = <3>;
++
++			r_i2c_pins: r-i2c-pins {
++				pins = "PL0", "PL1";
++				function = "s_i2c";
++				bias-pull-up;
++			};
++		};
++
++		r_i2c: i2c@7081400 {
++			compatible = "allwinner,sun8i-v831-i2c",
++				     "allwinner,sun6i-a31-i2c";
++			reg = <0x07081400 0x400>;
++			interrupts = <GIC_SPI 107 IRQ_TYPE_LEVEL_HIGH>;
++			clocks = <&r_ccu CLK_R_APB2_I2C>;
++			resets = <&r_ccu RST_R_APB2_I2C>;
++			pinctrl-names = "default";
++			pinctrl-0 = <&r_i2c_pins>;
++			#address-cells = <1>;
++			#size-cells = <0>;
++			status = "disabled";
++		};
++
++		rtc: rtc@7000000 {
++			compatible = "allwinner,sun8i-v831-rtc";
++			reg = <0x07000000 0x400>;
++			interrupts = <GIC_SPI 105 IRQ_TYPE_LEVEL_HIGH>;
++			clock-output-names = "osc32k", "osc32k-out", "iosc";
++			#clock-cells = <1>;
++		};
++	};
++};

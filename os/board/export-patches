@@ -1,0 +1,7 @@
+#!/bin/sh
+# Turn the commits on top of the "base" tag in the kernel tree into os/patches.
+set -eu
+cd "$(dirname "$0")/../.."
+rm -f os/patches/*.patch
+git -C "${LINUX_SRC:-target/ksrc/linux-6.18.71}" format-patch -q --zero-commit --no-signature \
+    -o "$PWD/os/patches" base

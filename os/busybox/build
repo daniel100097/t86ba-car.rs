@@ -1,0 +1,27 @@
+#!/bin/sh
+# A small BusyBox with only the DHCP server, which Alpine's static build lacks.
+# Uses the musl toolchain that os/radio/build leaves behind. Runs in the container.
+set -eu
+cd "$(dirname "$0")/../.."
+root=$PWD
+work=$root/target/busybox
+cc=$root/target/radio/build/sysroot/bin/musl-gcc
+[ -x "$cc" ] || { echo "Run os/radio/build user first" >&2; exit 1; }
+mkdir -p "$work"
+tar=$work/busybox-1.37.0.tar.bz2
+[ -f "$tar" ] || { curl -fsSL -o "$tar.part" https://busybox.net/downloads/busybox-1.37.0.tar.bz2; mv "$tar.part" "$tar"; }
+echo "3311dff32e746499f4df0d5df04d7eb396382d7e108bb9250e7b519b837043a4  $tar" | sha256sum -c -
+rm -rf "$work/src"
+mkdir "$work/src"
+tar -xjf "$tar" -C "$work/src" --strip-components=1
+cd "$work/src"
+make -s allnoconfig > /dev/null
+for option in STATIC UDHCPD FEATURE_PIDFILE LFS; do
+    sed -i "s/^# CONFIG_$option is not set/CONFIG_$option=y/" .config
+done
+yes '' | make -s oldconfig > /dev/null 2>&1 || :
+grep -qx CONFIG_UDHCPD=y .config
+make -s -j"${JOBS:-6}" CC="$cc" CROSS_COMPILE=arm-linux-gnueabihf- \
+    CONFIG_EXTRA_CFLAGS='-Os -mcpu=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=hard' busybox
+install -m 755 busybox "$work/udhcpd"
+ls -l "$work/udhcpd"

@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""Boot the actual ARM app with virtio display and inject multitouch events."""
+import json
+from pathlib import Path
+import signal
+import subprocess
+import time
+
+root = Path(__file__).resolve().parents[2]
+out = root / "target/board-test"
+screen = out / "screen.ppm"
+command = [
+    "qemu-system-arm", "-machine", "virt", "-cpu", "cortex-a7", "-m", "128",
+    "-smp", "1", "-nodefaults", "-display", "none", "-qmp", "stdio", "-no-reboot",
+    "-serial", f"file:{out}/display.log", "-kernel", out / "arch/arm/boot/zImage",
+    "-initrd", root / "target/t86ba/ramfs.cpio.gz", "-global", "virtio-mmio.force-legacy=false",
+    "-device", "virtio-gpu-device,xres=1024,yres=600", "-device", "virtio-multitouch-device",
+    "-append", "console=ttyAMA0 rdinit=/init video=Virtual-1:1024x600@60 panic=-1",
+]
+
+
+def qmp(name, **args):
+    print(json.dumps({"execute": name, "arguments": args}), file=vm.stdin, flush=True)
+    while True:
+        response = json.loads(vm.stdout.readline())
+        if "error" in response:
+            raise RuntimeError(response)
+        if "return" in response:
+            return response["return"]
+
+
+def wait_for(name, x, y, colour):
+    start = time.monotonic()
+    while time.monotonic() - start < 8:
+        qmp("screendump", filename=str(screen))
+        data = screen.read_bytes()
+        if data.startswith(b"P6\n1024 600\n255\n"):
+            pixels = data.split(b"\n", 3)[-1]
+            pos = (y * 1024 + x) * 3
+            if pixels[pos:pos + 3] == bytes.fromhex(colour):
+                return
+        time.sleep(0.08)
+    raise RuntimeError(f"{name} did not appear. Inspect {screen} and display.log")
+
+
+def tap(x, y):
+    def event(kind, axis="x", value=0):
+        return {"type": "mtt", "data": {"type": kind, "slot": 0, "tracking-id": -1 if kind == "end" else 1,
+                                         "axis": axis, "value": value}}
+    qmp("input-send-event", events=[event("begin"), event("data", "x", x * 32767 // 1023),
+                                    event("data", "y", y * 32767 // 599)])
+    time.sleep(0.08)
+    qmp("input-send-event", events=[event("end")])
+
+
+def expired(*_):
+    raise TimeoutError("QEMU timeout")
+
+
+signal.signal(signal.SIGALRM, expired)
+signal.alarm(40)
+with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as vm:
+    try:
+        if "QMP" not in json.loads(vm.stdout.readline()):
+            raise RuntimeError("Missing QEMU monitor greeting")
+        qmp("qmp_capabilities")
+        home = "The start page", 400, 520, "203446"
+        wait_for(*home)
+        tap(486, 496)
+        # The chosen section has a lighter background.
+        for i, name in enumerate(["Android Auto", "Wi-Fi", "Sound", "Display", "System"]):
+            tap(150, 154 + i * 95)
+            wait_for(name, 260, 154 + i * 95, "203446")
+        tap(56, 56)
+        wait_for(*home)
+        print("ARM Linux displayed the launcher and responded to all pages.")
+        qmp("quit")
+    finally:
+        if vm.poll() is None:
+            vm.terminate()

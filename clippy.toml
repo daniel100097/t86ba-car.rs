@@ -1,0 +1,7 @@
+# Tests may stop at the first surprise.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-indexing-slicing-in-tests = true
+# Coordinates: x, y, w, h, r and a colour.
+single-char-binding-names-threshold = 7

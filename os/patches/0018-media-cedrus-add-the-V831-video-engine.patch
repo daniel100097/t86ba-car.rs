@@ -1,0 +1,109 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: car-rs <car-rs@localhost>
+Date: Mon, 28 Dec 2026 21:56:18 +0100
+Subject: [PATCH 18/19] media: cedrus: add the V831 video engine
+
+SRAM C is switched by a register outside the engine. Hold the engine in reset
+before gating its clocks, which can hang the V831 bus otherwise.
+---
+ drivers/staging/media/sunxi/cedrus/cedrus.c   | 11 ++++++++
+ drivers/staging/media/sunxi/cedrus/cedrus.h   |  1 +
+ .../staging/media/sunxi/cedrus/cedrus_hw.c    | 25 ++++++++++++++-----
+ 3 files changed, 31 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus.c b/drivers/staging/media/sunxi/cedrus/cedrus.c
+index c3f8a09..2ba4f0d 100644
+--- a/drivers/staging/media/sunxi/cedrus/cedrus.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus.c
+@@ -625,6 +625,13 @@ static const struct cedrus_variant sun20i_d1_cedrus_variant = {
+ 	.mod_rate	= 432000000,
+ };
+ 
++static const struct cedrus_variant sun8i_v831_cedrus_variant = {
++	.capabilities	= CEDRUS_CAPABILITY_UNTILED |
++			  CEDRUS_CAPABILITY_H264_DEC,
++	.mod_rate	= 300000000,
++	.sram_remap	= true,
++};
++
+ static const struct cedrus_variant sun50i_a64_cedrus_variant = {
+ 	.capabilities	= CEDRUS_CAPABILITY_UNTILED |
+ 			  CEDRUS_CAPABILITY_MPEG2_DEC |
+@@ -678,6 +685,10 @@ static const struct of_device_id cedrus_dt_match[] = {
+ 		.compatible = "allwinner,sun8i-v3s-video-engine",
+ 		.data = &sun8i_v3s_cedrus_variant,
+ 	},
++	{
++		.compatible = "allwinner,sun8i-v831-video-engine",
++		.data = &sun8i_v831_cedrus_variant,
++	},
+ 	{
+ 		.compatible = "allwinner,sun8i-r40-video-engine",
+ 		.data = &sun8i_r40_cedrus_variant,
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus.h b/drivers/staging/media/sunxi/cedrus/cedrus.h
+index c4b1217..7049178 100644
+--- a/drivers/staging/media/sunxi/cedrus/cedrus.h
++++ b/drivers/staging/media/sunxi/cedrus/cedrus.h
+@@ -175,6 +175,7 @@ struct cedrus_dec_ops {
+ struct cedrus_variant {
+ 	unsigned int	capabilities;
+ 	unsigned int	mod_rate;
++	bool		sram_remap;	/* SRAM C switch in a second register range */
+ };
+ 
+ struct cedrus_dev {
+diff --git a/drivers/staging/media/sunxi/cedrus/cedrus_hw.c b/drivers/staging/media/sunxi/cedrus/cedrus_hw.c
+index 444fb53..e23f1bf 100644
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_hw.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_hw.c
+@@ -19,6 +19,7 @@
+ #include <linux/dma-mapping.h>
+ #include <linux/interrupt.h>
+ #include <linux/clk.h>
++#include <linux/delay.h>
+ #include <linux/pm_runtime.h>
+ #include <linux/regmap.h>
+ #include <linux/reset.h>
+@@ -189,12 +190,14 @@ int cedrus_hw_suspend(struct device *device)
+ {
+ 	struct cedrus_dev *dev = dev_get_drvdata(device);
+ 
++	/* Gating the clocks of a running engine can hang the V831 bus. */
++	reset_control_assert(dev->rstc);
++	udelay(1);
++
+ 	clk_disable_unprepare(dev->ram_clk);
+ 	clk_disable_unprepare(dev->mod_clk);
+ 	clk_disable_unprepare(dev->ahb_clk);
+ 
+-	reset_control_assert(dev->rstc);
+-
+ 	return 0;
+ }
+ 
+@@ -273,11 +276,21 @@ int cedrus_hw_probe(struct cedrus_dev *dev)
+ 		return ret;
+ 	}
+ 
+-	ret = sunxi_sram_claim(dev->dev);
+-	if (ret) {
+-		dev_err(dev->dev, "Failed to claim SRAM\n");
++	if (variant->sram_remap) {
++		void __iomem *sram = devm_platform_ioremap_resource(dev->pdev, 1);
++
++		if (IS_ERR(sram)) {
++			ret = PTR_ERR(sram);
++			goto err_mem;
++		}
++		writel(readl(sram) & BIT(31), sram);
++	} else {
++		ret = sunxi_sram_claim(dev->dev);
++		if (ret) {
++			dev_err(dev->dev, "Failed to claim SRAM\n");
+ 
+-		goto err_mem;
++			goto err_mem;
++		}
+ 	}
+ 
+ 	dev->ahb_clk = devm_clk_get(dev->dev, "ahb");

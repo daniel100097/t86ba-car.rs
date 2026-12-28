@@ -1,0 +1,608 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: car-rs <car-rs@localhost>
+Date: Mon, 28 Dec 2026 21:41:14 +0100
+Subject: [PATCH 14/19] drm/sun4i: add V831/V833 MIPI DSI host
+
+---
+ drivers/gpu/drm/sun4i/Kconfig          |  10 +
+ drivers/gpu/drm/sun4i/Makefile         |   1 +
+ drivers/gpu/drm/sun4i/sun8i_v831_dsi.c | 559 +++++++++++++++++++++++++
+ 3 files changed, 570 insertions(+)
+ create mode 100644 drivers/gpu/drm/sun4i/sun8i_v831_dsi.c
+
+diff --git a/drivers/gpu/drm/sun4i/Kconfig b/drivers/gpu/drm/sun4i/Kconfig
+index b56ba00..2ecd38d 100644
+--- a/drivers/gpu/drm/sun4i/Kconfig
++++ b/drivers/gpu/drm/sun4i/Kconfig
+@@ -69,6 +69,16 @@ config DRM_SUN8I_DW_HDMI
+ 	  have a Display Engine 2.0 contain this controller. If M is
+ 	  selected the module will be called sun8i_dw_hdmi.
+ 
++config DRM_SUN8I_V831_DSI
++	tristate "Allwinner V831/V833 MIPI DSI support"
++	depends on DRM_SUN8I_TCON_TOP
++	select DRM_KMS_HELPER
++	select DRM_MIPI_DSI
++	select DRM_PANEL_BRIDGE
++	help
++	  MIPI DSI host of the Allwinner V831 and V833. It differs from the
++	  block in the A31 and A64, so it has its own driver.
++
+ config DRM_SUN8I_MIXER
+ 	tristate "Support for Allwinner Display Engine 2.0 Mixer"
+ 	default DRM_SUN4I
+diff --git a/drivers/gpu/drm/sun4i/Makefile b/drivers/gpu/drm/sun4i/Makefile
+index bad7497..9a6b1f3 100644
+--- a/drivers/gpu/drm/sun4i/Makefile
++++ b/drivers/gpu/drm/sun4i/Makefile
+@@ -37,4 +37,5 @@ obj-$(CONFIG_DRM_SUN4I_HDMI)	+= sun4i-drm-hdmi.o
+ obj-$(CONFIG_DRM_SUN6I_DSI)	+= sun6i_mipi_dsi.o
+ obj-$(CONFIG_DRM_SUN8I_DW_HDMI)	+= sun8i-drm-hdmi.o
+ obj-$(CONFIG_DRM_SUN8I_MIXER)	+= sun8i-mixer.o
++obj-$(CONFIG_DRM_SUN8I_V831_DSI) += sun8i_v831_dsi.o
+ obj-$(CONFIG_DRM_SUN8I_TCON_TOP) += sun8i_tcon_top.o
+diff --git a/drivers/gpu/drm/sun4i/sun8i_v831_dsi.c b/drivers/gpu/drm/sun4i/sun8i_v831_dsi.c
+new file mode 100644
+index 0000000..60e3e7a
+--- /dev/null
++++ b/drivers/gpu/drm/sun4i/sun8i_v831_dsi.c
+@@ -0,0 +1,559 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Allwinner V831/V833 MIPI DSI host with integrated D-PHY
++ *
++ * The TCON feeds this block a plain RGB signal, so it is modelled as a bridge.
++ * Register names and the D-PHY setup follow the vendor "DSI 28" code:
++ *   Copyright (c) 2007-2017 Allwinnertech Co., Ltd.
++ */
++
++#include <linux/bitfield.h>
++#include <linux/clk.h>
++#include <linux/delay.h>
++#include <linux/io.h>
++#include <linux/iopoll.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/reset.h>
++#include <linux/unaligned.h>
++
++#include <drm/drm_atomic_helper.h>
++#include <drm/drm_bridge.h>
++#include <drm/drm_mipi_dsi.h>
++#include <drm/drm_modes.h>
++#include <drm/drm_of.h>
++#include <drm/drm_print.h>
++
++#define DSI_CTL0		0x000
++#define DSI_CTL0_ENABLE			BIT(0)
++#define DSI_CTL1		0x004
++#define DSI_CTL1_PHY_ENABLE		BIT(0)
++#define DSI_CTL1_PHY_RUN		BIT(1)	/* reset when clear */
++#define DSI_CTL1_PHY_LANES		GENMASK(5, 4)
++#define DSI_CTL1_PHY_CLK_GATE		BIT(8)
++#define DSI_CTL1_CLK_LANE_HS		BIT(9)
++#define DSI_LP_CLK_DIV		0x008
++#define DSI_VID_CTL0		0x010
++#define DSI_VID_CTL0_ENABLE		BIT(0)
++#define DSI_VID_CTL0_BURST		FIELD_PREP_CONST(GENMASK(5, 4), 2)
++#define DSI_VID_CTL0_VSA_LP		BIT(8)
++#define DSI_VID_CTL0_VBP_LP		BIT(9)
++#define DSI_VID_CTL0_VACT_LP		BIT(10)
++#define DSI_VID_CTL0_HBP_LP		BIT(12)
++#define DSI_VID_CTL0_HFP_LP		BIT(13)
++#define DSI_VID_CTL1		0x01c
++#define DSI_VID_CTL1_PKTS_PER_LINE	GENMASK(17, 8)
++#define DSI_VID_TIM0		0x020
++#define DSI_VID_TIM1		0x024
++#define DSI_VID_TIM2		0x028
++#define DSI_VID_TIM3		0x02c
++#define DSI_DPI_CFG0		0x030
++#define DSI_DPI_CFG0_FORMAT_RGB888	FIELD_PREP_CONST(GENMASK(10, 8), 5)
++#define DSI_DPI_CFG1		0x03c
++#define DSI_DPI_CFG1_VSYNC_LOW		BIT(0)
++#define DSI_DPI_CFG1_HSYNC_LOW		BIT(1)
++#define DSI_PKG_CTL0		0x040
++#define DSI_PKG_DATA		0x044
++#define DSI_PKG_STATUS		0x048
++#define DSI_PKG_STATUS_CMD_EMPTY	BIT(0)
++#define DSI_PKG_STATUS_TX_EMPTY		BIT(1)
++#define DSI_PKG_STATUS_RX_EMPTY		BIT(2)
++#define DSI_PKG_STATUS_TX_FULL		BIT(5)
++#define DSI_PKG_STATUS_RD_BUSY		BIT(8)
++#define DSI_PKG_CTL2		0x050
++#define DSI_PKG_CTL2_BTA		BIT(0)
++#define DSI_PKG_CTL2_EOTP_TX		BIT(4)
++#define DSI_CMD_CTL		0x054
++#define DSI_CMD_CTL_ENABLE		BIT(0)
++#define DSI_CMD_CTL_ALL_LP		0x001177f0
++#define DSI_TO_CLK_DIV		0x0a0
++#define DSI_TO_CTL1		0x0a4
++#define DSI_VID_CTL2		0x0a8
++#define DSI_PHY_CTL0		0x0b0
++#define DSI_PHY_CTL1		0x0b4
++#define DSI_PHY_CTL2		0x0c0
++#define DSI_PHY_STATUS		0x0c4
++#define DSI_PHY_STATUS_LOCK		BIT(0)
++#define DSI_PHY_STATUS_CLK_STOP		BIT(12)
++#define DSI_PHY_CTL3		0x0f0
++#define DSI_PHY_CTL3_CLEAR		BIT(0)
++#define DSI_PHY_CTL3_CLK		BIT(1)
++#define DSI_PHY_CTL3_EN			BIT(4)
++#define DSI_PHY_CTL3_DATA		GENMASK(23, 16)
++#define DSI_IRQ_MASK0		0x1e0
++#define DSI_IRQ_MASK1		0x1e4
++#define DSI_CFG0		0x400
++#define DSI_CFG1		0x404
++#define DSI_CFG1_DPI_SRC		BIT(31)
++#define DSI_CFG3		0x40c
++#define DSI_CFG3_SINK			GENMASK(22, 20)
++#define DSI_CFG3_RINT			GENMASK(29, 28)
++#define DSI_CFG3_REXT_EN		BIT(31)
++
++#define DSI_FIFO_BYTES		256
++
++struct sun8i_v831_dsi {
++	struct device *dev;
++	void __iomem *base;
++	struct clk *phy_clk;
++	struct clk *host_clk;
++	struct clk *bus_clk;
++	struct reset_control *reset;
++
++	struct drm_bridge bridge;
++	struct drm_bridge *next;
++	struct mipi_dsi_host host;
++	struct mipi_dsi_device *device;
++	struct drm_display_mode mode;
++	bool powered;
++};
++
++static inline struct sun8i_v831_dsi *bridge_to_dsi(struct drm_bridge *bridge)
++{
++	return container_of(bridge, struct sun8i_v831_dsi, bridge);
++}
++
++static inline struct sun8i_v831_dsi *host_to_dsi(struct mipi_dsi_host *host)
++{
++	return container_of(host, struct sun8i_v831_dsi, host);
++}
++
++static void dsi_rmw(struct sun8i_v831_dsi *dsi, u32 reg, u32 clr, u32 set)
++{
++	writel((readl(dsi->base + reg) & ~clr) | set, dsi->base + reg);
++}
++
++/* The D-PHY has its own register file behind a clocked test interface. */
++static void dphy_strobe(struct sun8i_v831_dsi *dsi, u8 value)
++{
++	dsi_rmw(dsi, DSI_PHY_CTL3, DSI_PHY_CTL3_DATA,
++		FIELD_PREP(DSI_PHY_CTL3_DATA, value));
++	udelay(1);
++}
++
++static void dphy_select(struct sun8i_v831_dsi *dsi, u8 code)
++{
++	udelay(5);
++	dsi_rmw(dsi, DSI_PHY_CTL3, 0, DSI_PHY_CTL3_EN);
++	udelay(1);
++	dsi_rmw(dsi, DSI_PHY_CTL3, 0, DSI_PHY_CTL3_CLK);
++	udelay(1);
++	dphy_strobe(dsi, code);
++	dsi_rmw(dsi, DSI_PHY_CTL3, DSI_PHY_CTL3_CLK, 0);
++	udelay(1);
++	dsi_rmw(dsi, DSI_PHY_CTL3, DSI_PHY_CTL3_EN, 0);
++	udelay(5);
++}
++
++static void dphy_write(struct sun8i_v831_dsi *dsi, u8 code, u8 value)
++{
++	dphy_select(dsi, code);
++	dphy_strobe(dsi, value);
++	dsi_rmw(dsi, DSI_PHY_CTL3, 0, DSI_PHY_CTL3_CLK);
++	udelay(1);
++	dsi_rmw(dsi, DSI_PHY_CTL3, DSI_PHY_CTL3_CLK, 0);
++	udelay(5);
++}
++
++static u8 dphy_hsfreq(unsigned int mbps)
++{
++	static const struct { u16 below; u8 code; } range[] = {
++		{ 90, 0x00 }, { 100, 0x10 }, { 110, 0x20 }, { 130, 0x01 },
++		{ 140, 0x11 }, { 150, 0x21 }, { 170, 0x02 }, { 180, 0x12 },
++		{ 200, 0x22 }, { 220, 0x03 }, { 240, 0x13 }, { 250, 0x23 },
++		{ 270, 0x04 }, { 300, 0x14 }, { 330, 0x05 }, { 360, 0x15 },
++		{ 400, 0x25 }, { 450, 0x06 }, { 500, 0x16 }, { 550, 0x07 },
++		{ 600, 0x17 }, { 650, 0x08 }, { 700, 0x18 }, { 750, 0x09 },
++		{ 800, 0x19 }, { 850, 0x29 }, { 900, 0x39 }, { 950, 0x0a },
++		{ 1000, 0x1a }, { 1050, 0x2a }, { 1100, 0x3a }, { 1150, 0x0b },
++		{ 1200, 0x1b }, { 1250, 0x2b }, { 1300, 0x3b }, { 1350, 0x0c },
++		{ 1400, 0x1c }, { 1450, 0x2c }, { 1500, 0x3c },
++	};
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(range) - 1; i++)
++		if (mbps < range[i].below)
++			break;
++	return range[i].code;
++}
++
++/* The PHY PLL multiplies the pixel clock by bits per pixel over lanes. */
++static int sun8i_v831_dsi_phy_on(struct sun8i_v831_dsi *dsi, unsigned int bpp)
++{
++	unsigned int lanes = dsi->device->lanes;
++	unsigned int m = bpp * 2, n = lanes * 2;
++	u32 val;
++
++	dsi_rmw(dsi, DSI_CFG3, DSI_CFG3_SINK | DSI_CFG3_RINT | BIT(30),
++		FIELD_PREP(DSI_CFG3_SINK, 2) | FIELD_PREP(DSI_CFG3_RINT, 2));
++	usleep_range(1000, 1500);
++	dsi_rmw(dsi, DSI_CFG3, 0, DSI_CFG3_REXT_EN);
++	usleep_range(1000, 1500);
++
++	dsi_rmw(dsi, DSI_PHY_CTL3, 0, DSI_PHY_CTL3_CLEAR);
++	usleep_range(1000, 1500);
++	dsi_rmw(dsi, DSI_CTL1, DSI_CTL1_PHY_RUN | DSI_CTL1_PHY_ENABLE, 0);
++	usleep_range(1000, 1500);
++	dsi_rmw(dsi, DSI_PHY_CTL3, DSI_PHY_CTL3_CLEAR, 0);
++	usleep_range(1000, 1500);
++
++	dphy_write(dsi, 0x20, 0xcd);
++	dphy_write(dsi, 0x22, 0x42);
++	dphy_write(dsi, 0x44, dphy_hsfreq(dsi->mode.clock / 1000 * bpp / lanes) << 1);
++	dphy_write(dsi, 0x19, 0x30);
++	dphy_write(dsi, 0x17, n - 1);
++	dphy_write(dsi, 0x18, (m - 1) & 0x1f);
++	dphy_write(dsi, 0x18, 0x80 | (((m - 1) >> 5) & 0x0f));
++	dphy_select(dsi, 0x00);
++
++	usleep_range(1000, 1500);
++	dsi_rmw(dsi, DSI_CTL1, 0, DSI_CTL1_PHY_RUN);
++	usleep_range(1000, 1500);
++	dsi_rmw(dsi, DSI_CTL1, 0, DSI_CTL1_PHY_CLK_GATE);
++	usleep_range(1000, 1500);
++	dsi_rmw(dsi, DSI_CTL1, DSI_CTL1_PHY_LANES,
++		DSI_CTL1_PHY_ENABLE | FIELD_PREP(DSI_CTL1_PHY_LANES, lanes - 1));
++	dsi_rmw(dsi, DSI_PHY_CTL1, 0xff, 1);
++
++	return readl_poll_timeout(dsi->base + DSI_PHY_STATUS, val,
++				  val & DSI_PHY_STATUS_LOCK, 100, 20000);
++}
++
++static void sun8i_v831_dsi_setup(struct sun8i_v831_dsi *dsi, unsigned int bpp)
++{
++	const struct drm_display_mode *m = &dsi->mode;
++	unsigned int lanes = dsi->device->lanes;
++	unsigned int hsync = m->hsync_end - m->hsync_start;
++	unsigned int vsync = m->vsync_end - m->vsync_start;
++	unsigned int bits = lanes * 8;
++	/* escape clock near 10 MHz */
++	unsigned int lp_div = max(1U, (m->clock / 1000 * bpp + 40 * lanes) / (80 * lanes));
++	u32 vid = DSI_VID_CTL0_VSA_LP | DSI_VID_CTL0_VBP_LP |
++		  DSI_VID_CTL0_VACT_LP | DSI_VID_CTL0_HBP_LP;
++
++	writel(~0, dsi->base + DSI_IRQ_MASK0);
++	writel(~0, dsi->base + DSI_IRQ_MASK1);
++	writel(DSI_CTL0_ENABLE, dsi->base + DSI_CTL0);
++	writel(lp_div, dsi->base + DSI_LP_CLK_DIV);
++	msleep(20);
++	writel(lp_div, dsi->base + DSI_TO_CLK_DIV);
++	writel(dsi->device->mode_flags & MIPI_DSI_MODE_NO_EOT_PACKET ?
++	       0 : DSI_PKG_CTL2_EOTP_TX, dsi->base + DSI_PKG_CTL2);
++	writel((m->hdisplay * 3 / 4) << 16, dsi->base + DSI_VID_CTL2);
++	writel((m->hdisplay * 3 / 4) << 16, dsi->base + DSI_PHY_CTL1);
++	writel(0x00140014, dsi->base + DSI_PHY_CTL0);
++	writel(0, dsi->base + DSI_TO_CTL1);
++	writel(0, dsi->base + DSI_CFG0);
++	dsi_rmw(dsi, DSI_CTL1, DSI_CTL1_CLK_LANE_HS, 0);
++	writel(0, dsi->base + DSI_PHY_CTL2);
++	writel(DSI_CMD_CTL_ALL_LP | DSI_CMD_CTL_ENABLE, dsi->base + DSI_CMD_CTL);
++
++	if (dsi->device->mode_flags & MIPI_DSI_MODE_VIDEO_BURST)
++		vid |= DSI_VID_CTL0_BURST | DSI_VID_CTL0_HFP_LP;
++	writel(vid, dsi->base + DSI_VID_CTL0);
++	writel(FIELD_PREP(DSI_VID_CTL1_PKTS_PER_LINE, 1), dsi->base + DSI_VID_CTL1);
++	writel(DSI_DPI_CFG0_FORMAT_RGB888, dsi->base + DSI_DPI_CFG0);
++	writel((m->flags & DRM_MODE_FLAG_PVSYNC ? 0 : DSI_DPI_CFG1_VSYNC_LOW) |
++	       (m->flags & DRM_MODE_FLAG_PHSYNC ? 0 : DSI_DPI_CFG1_HSYNC_LOW),
++	       dsi->base + DSI_DPI_CFG1);
++	writel((m->vtotal - m->vsync_end) << 16 | vsync, dsi->base + DSI_VID_TIM0);
++	writel((m->vsync_start - m->vdisplay) << 16 | m->vdisplay,
++	       dsi->base + DSI_VID_TIM1);
++	writel((m->htotal * bpp / bits) << 16 | m->hdisplay, dsi->base + DSI_VID_TIM2);
++	writel(((m->htotal - m->hsync_end) * bpp / bits) << 16 | hsync * bpp / bits,
++	       dsi->base + DSI_VID_TIM3);
++	writel(0, dsi->base + DSI_CFG1);
++}
++
++static void sun8i_v831_dsi_power_off(struct sun8i_v831_dsi *dsi)
++{
++	clk_disable_unprepare(dsi->phy_clk);
++	clk_disable_unprepare(dsi->host_clk);
++	clk_disable_unprepare(dsi->bus_clk);
++	reset_control_assert(dsi->reset);
++	dsi->powered = false;
++}
++
++static int sun8i_v831_dsi_power_on(struct sun8i_v831_dsi *dsi)
++{
++	int ret;
++
++	/* The PHY PLL reference has to be the pixel clock. */
++	ret = clk_set_rate(dsi->phy_clk, dsi->mode.clock * 1000UL);
++	if (ret)
++		return ret;
++	ret = clk_prepare_enable(dsi->bus_clk);
++	if (ret)
++		return ret;
++	ret = clk_prepare_enable(dsi->host_clk);
++	if (ret)
++		goto err_bus;
++	ret = clk_prepare_enable(dsi->phy_clk);
++	if (ret)
++		goto err_host;
++	ret = reset_control_deassert(dsi->reset);
++	if (ret)
++		goto err_phy;
++	dsi->powered = true;
++	return 0;
++
++err_phy:
++	clk_disable_unprepare(dsi->phy_clk);
++err_host:
++	clk_disable_unprepare(dsi->host_clk);
++err_bus:
++	clk_disable_unprepare(dsi->bus_clk);
++	return ret;
++}
++
++static int sun8i_v831_dsi_wait(struct sun8i_v831_dsi *dsi, u32 clr, u32 set)
++{
++	u32 val;
++
++	return readl_poll_timeout(dsi->base + DSI_PKG_STATUS, val,
++				  !(val & clr) && (val & set) == set, 10, 20000);
++}
++
++static ssize_t sun8i_v831_dsi_transfer(struct mipi_dsi_host *host,
++				       const struct mipi_dsi_msg *msg)
++{
++	struct sun8i_v831_dsi *dsi = host_to_dsi(host);
++	struct mipi_dsi_packet pkt;
++	size_t i;
++	int ret;
++
++	if (!dsi->powered)
++		return -ENODEV;
++
++	ret = mipi_dsi_create_packet(&pkt, msg);
++	if (ret)
++		return ret;
++	if (pkt.payload_length > DSI_FIFO_BYTES)
++		return -EMSGSIZE;
++
++	for (i = 0; i < pkt.payload_length; i += 4) {
++		u8 word[4] = {};
++
++		ret = sun8i_v831_dsi_wait(dsi, DSI_PKG_STATUS_TX_FULL, 0);
++		if (ret)
++			return ret;
++		memcpy(word, pkt.payload + i, min(4U, (unsigned int)(pkt.payload_length - i)));
++		writel(get_unaligned_le32(word), dsi->base + DSI_PKG_DATA);
++	}
++
++	if (msg->rx_len)
++		dsi_rmw(dsi, DSI_PKG_CTL2, 0, DSI_PKG_CTL2_BTA);
++	writel(pkt.header[0] | pkt.header[1] << 8 | pkt.header[2] << 16,
++	       dsi->base + DSI_PKG_CTL0);
++	ret = sun8i_v831_dsi_wait(dsi, 0, DSI_PKG_STATUS_CMD_EMPTY | DSI_PKG_STATUS_TX_EMPTY);
++	if (ret) {
++		dev_err(dsi->dev, "transfer 0x%02x timed out, status 0x%x\n",
++			msg->type, readl(dsi->base + DSI_PKG_STATUS));
++		goto out;
++	}
++	if (!msg->rx_len) {
++		ret = msg->tx_len;
++		goto out;
++	}
++
++	ret = sun8i_v831_dsi_wait(dsi, DSI_PKG_STATUS_RD_BUSY | DSI_PKG_STATUS_RX_EMPTY, 0);
++	if (ret)
++		goto out;
++	for (i = 0; i < msg->rx_len; i += 4) {
++		u8 word[4];
++
++		if (readl(dsi->base + DSI_PKG_STATUS) & DSI_PKG_STATUS_RX_EMPTY)
++			break;
++		put_unaligned_le32(readl(dsi->base + DSI_PKG_DATA), word);
++		memcpy(msg->rx_buf + i, word, min(4U, (unsigned int)(msg->rx_len - i)));
++	}
++	ret = min(i, msg->rx_len);
++out:
++	if (msg->rx_len)
++		dsi_rmw(dsi, DSI_PKG_CTL2, DSI_PKG_CTL2_BTA, 0);
++	return ret;
++}
++
++static int sun8i_v831_dsi_attach(struct mipi_dsi_host *host,
++				 struct mipi_dsi_device *device)
++{
++	struct sun8i_v831_dsi *dsi = host_to_dsi(host);
++
++	if (device->format != MIPI_DSI_FMT_RGB888 || !device->lanes || device->lanes > 4 ||
++	    !(device->mode_flags & MIPI_DSI_MODE_VIDEO))
++		return -EINVAL;
++
++	dsi->next = devm_drm_of_get_bridge(dsi->dev, dsi->dev->of_node, 1, 0);
++	if (IS_ERR(dsi->next))
++		return PTR_ERR(dsi->next);
++
++	dsi->device = device;
++	drm_bridge_add(&dsi->bridge);
++	return 0;
++}
++
++static int sun8i_v831_dsi_detach(struct mipi_dsi_host *host,
++				 struct mipi_dsi_device *device)
++{
++	struct sun8i_v831_dsi *dsi = host_to_dsi(host);
++
++	drm_bridge_remove(&dsi->bridge);
++	dsi->device = NULL;
++	return 0;
++}
++
++static const struct mipi_dsi_host_ops sun8i_v831_dsi_host_ops = {
++	.attach = sun8i_v831_dsi_attach,
++	.detach = sun8i_v831_dsi_detach,
++	.transfer = sun8i_v831_dsi_transfer,
++};
++
++static int sun8i_v831_dsi_bridge_attach(struct drm_bridge *bridge,
++					struct drm_encoder *encoder,
++					enum drm_bridge_attach_flags flags)
++{
++	return drm_bridge_attach(encoder, bridge_to_dsi(bridge)->next, bridge, flags);
++}
++
++static void sun8i_v831_dsi_mode_set(struct drm_bridge *bridge,
++				    const struct drm_display_mode *mode,
++				    const struct drm_display_mode *adjusted)
++{
++	drm_mode_copy(&bridge_to_dsi(bridge)->mode, adjusted);
++}
++
++static void sun8i_v831_dsi_pre_enable(struct drm_bridge *bridge,
++				      struct drm_atomic_state *state)
++{
++	struct sun8i_v831_dsi *dsi = bridge_to_dsi(bridge);
++	unsigned int bpp = mipi_dsi_pixel_format_to_bpp(dsi->device->format);
++	u32 val;
++	int ret;
++
++	ret = sun8i_v831_dsi_power_on(dsi);
++	if (ret) {
++		dev_err(dsi->dev, "failed to power on: %d\n", ret);
++		return;
++	}
++	sun8i_v831_dsi_setup(dsi, bpp);
++	ret = sun8i_v831_dsi_phy_on(dsi, bpp);
++	if (ret)
++		dev_err(dsi->dev, "D-PHY PLL did not lock\n");
++	readl_poll_timeout(dsi->base + DSI_PHY_STATUS, val,
++			   val & DSI_PHY_STATUS_CLK_STOP, 100, 10000);
++	dsi_rmw(dsi, DSI_CTL1, 0, DSI_CTL1_CLK_LANE_HS);
++}
++
++static void sun8i_v831_dsi_enable(struct drm_bridge *bridge,
++				  struct drm_atomic_state *state)
++{
++	struct sun8i_v831_dsi *dsi = bridge_to_dsi(bridge);
++
++	if (!dsi->powered)
++		return;
++	dsi_rmw(dsi, DSI_CMD_CTL, DSI_CMD_CTL_ENABLE, 0);
++	dsi_rmw(dsi, DSI_VID_CTL0, 0, DSI_VID_CTL0_ENABLE);
++	dsi_rmw(dsi, DSI_CFG1, 0, DSI_CFG1_DPI_SRC);
++}
++
++static void sun8i_v831_dsi_disable(struct drm_bridge *bridge,
++				   struct drm_atomic_state *state)
++{
++	struct sun8i_v831_dsi *dsi = bridge_to_dsi(bridge);
++
++	if (!dsi->powered)
++		return;
++	/* Finish the frame, then return to command mode for the panel. */
++	dsi_rmw(dsi, DSI_CFG1, DSI_CFG1_DPI_SRC, 0);
++	msleep(25);
++	dsi_rmw(dsi, DSI_VID_CTL0, DSI_VID_CTL0_ENABLE, 0);
++	dsi_rmw(dsi, DSI_CMD_CTL, 0, DSI_CMD_CTL_ENABLE);
++}
++
++static void sun8i_v831_dsi_post_disable(struct drm_bridge *bridge,
++					struct drm_atomic_state *state)
++{
++	struct sun8i_v831_dsi *dsi = bridge_to_dsi(bridge);
++
++	if (!dsi->powered)
++		return;
++	dsi_rmw(dsi, DSI_CTL1, DSI_CTL1_CLK_LANE_HS, 0);
++	usleep_range(5000, 6000);
++	writel(0, dsi->base + DSI_CTL1);
++	writel(0, dsi->base + DSI_CTL0);
++	sun8i_v831_dsi_power_off(dsi);
++}
++
++static const struct drm_bridge_funcs sun8i_v831_dsi_bridge_funcs = {
++	.attach = sun8i_v831_dsi_bridge_attach,
++	.mode_set = sun8i_v831_dsi_mode_set,
++	.atomic_pre_enable = sun8i_v831_dsi_pre_enable,
++	.atomic_enable = sun8i_v831_dsi_enable,
++	.atomic_disable = sun8i_v831_dsi_disable,
++	.atomic_post_disable = sun8i_v831_dsi_post_disable,
++	.atomic_duplicate_state = drm_atomic_helper_bridge_duplicate_state,
++	.atomic_destroy_state = drm_atomic_helper_bridge_destroy_state,
++	.atomic_reset = drm_atomic_helper_bridge_reset,
++};
++
++static int sun8i_v831_dsi_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct sun8i_v831_dsi *dsi;
++
++	dsi = devm_drm_bridge_alloc(dev, struct sun8i_v831_dsi, bridge,
++				    &sun8i_v831_dsi_bridge_funcs);
++	if (IS_ERR(dsi))
++		return PTR_ERR(dsi);
++	dsi->dev = dev;
++	platform_set_drvdata(pdev, dsi);
++
++	dsi->base = devm_platform_ioremap_resource(pdev, 0);
++	if (IS_ERR(dsi->base))
++		return PTR_ERR(dsi->base);
++	dsi->bus_clk = devm_clk_get(dev, "bus");
++	if (IS_ERR(dsi->bus_clk))
++		return dev_err_probe(dev, PTR_ERR(dsi->bus_clk), "no bus clock\n");
++	dsi->host_clk = devm_clk_get(dev, "host");
++	if (IS_ERR(dsi->host_clk))
++		return dev_err_probe(dev, PTR_ERR(dsi->host_clk), "no host clock\n");
++	dsi->phy_clk = devm_clk_get(dev, "phy");
++	if (IS_ERR(dsi->phy_clk))
++		return dev_err_probe(dev, PTR_ERR(dsi->phy_clk), "no PHY clock\n");
++	dsi->reset = devm_reset_control_get_exclusive(dev, NULL);
++	if (IS_ERR(dsi->reset))
++		return dev_err_probe(dev, PTR_ERR(dsi->reset), "no reset\n");
++
++	dsi->bridge.of_node = dev->of_node;
++	dsi->bridge.type = DRM_MODE_CONNECTOR_DSI;
++	dsi->host.dev = dev;
++	dsi->host.ops = &sun8i_v831_dsi_host_ops;
++	return mipi_dsi_host_register(&dsi->host);
++}
++
++static void sun8i_v831_dsi_remove(struct platform_device *pdev)
++{
++	struct sun8i_v831_dsi *dsi = platform_get_drvdata(pdev);
++
++	mipi_dsi_host_unregister(&dsi->host);
++}
++
++static const struct of_device_id sun8i_v831_dsi_of_match[] = {
++	{ .compatible = "allwinner,sun8i-v831-mipi-dsi" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, sun8i_v831_dsi_of_match);
++
++static struct platform_driver sun8i_v831_dsi_driver = {
++	.probe = sun8i_v831_dsi_probe,
++	.remove = sun8i_v831_dsi_remove,
++	.driver = {
++		.name = "sun8i-v831-dsi",
++		.of_match_table = sun8i_v831_dsi_of_match,
++	},
++};
++module_platform_driver(sun8i_v831_dsi_driver);
++
++MODULE_DESCRIPTION("Allwinner V831/V833 MIPI DSI driver");
++MODULE_LICENSE("GPL");

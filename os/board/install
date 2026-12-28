@@ -1,0 +1,56 @@
+#!/bin/sh
+# Replace the stock system in flash. Run once, from a RAM boot (fel-boot), over
+# USB SSH. Later versions go in with os/board/update.
+#
+# The boot ROM and boot0 stay untouched. boot0 falls back to FEL when it finds
+# nothing to start, and so does our loader, so a failed installation can be
+# repeated over USB. Take a full flash backup first, see docs/linux.md.
+set -eu
+cd "$(dirname "$0")/../.."
+trap 'echo "STOPPED before the end. Do not restart the display, run this again." >&2' EXIT
+out=target/t86ba
+backup=target/board/original-nor.bin
+[ "$(wc -c < "$backup")" = 16777216 ] || { echo "No flash backup at $backup" >&2; exit 1; }
+ssh() { ./deploy/ssh/connect "$@"; }
+ssh '! grep -q car.slot= /proc/cmdline && grep -q "\"slot-a\"" /proc/mtd' ||
+    { echo "Start the display with fel-boot first" >&2; exit 1; }
+
+echo "Installing the loader"
+ssh 'cat /dev/mtd0' > "$out/boot-now.bin"
+python3 -I os/board/bootarea "$out/boot-now.bin" target/loader/loader.bin "$out/boot-new.bin" > "$out/boot-bytes"
+# Three single bytes change without an erase, then the block that held the start
+# of the old kernel. From here on an interruption ends in FEL, never in a hang.
+ssh "set -e
+    cat > /tmp/boot-new.bin
+    while read -r at; do
+        [ -n \"\$at\" ] || continue
+        dd if=/tmp/boot-new.bin of=/dev/mtd0 bs=1 skip=\$at seek=\$at count=1 conv=notrunc 2>/dev/null
+    done <<EOF
+$(cat "$out/boot-bytes")
+EOF
+    dd if=/tmp/boot-new.bin of=/dev/mtdblock0 bs=64k skip=5 seek=5 count=1 conv=notrunc 2>/dev/null
+    sync
+    cmp /dev/mtd0 /tmp/boot-new.bin && echo 'Loader verified'" < "$out/boot-new.bin"
+
+echo "Writing the system"
+ssh 'car-rs --update a' < "$out/system.img"
+
+echo "Creating the settings partition"
+optional=$(cd target/secrets && ls car-wifi.conf car-projection.pem 2>/dev/null || :)
+tar -C target/secrets -cf - host_ed25519 $optional |
+    ssh 'set -e
+    umask 077
+    dd if=/dev/zero bs=64k count=16 2>/dev/null | tr "\000" "\377" > /dev/mtdblock5
+    sync
+    mkdir -p /data
+    mount -t jffs2 mtd:data /data
+    mkdir -p /data/etc/car-ssh /data/.work
+    chmod 755 /data/etc
+    tar -C /data/etc -xf -
+    mv /data/etc/host_ed25519 /data/etc/car-ssh/
+    chown -R 0:0 /data/etc
+    umount /data'
+
+echo "Restarting from flash"
+./os/board/enter-fel stock
+trap - EXIT

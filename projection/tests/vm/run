@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+"""Runs the ARM program on virtual hardware in QEMU.
+
+run session   KERNEL BUSYBOX PROGRAM MOCK_PHONE VIDEO
+    Decoder, display, sound card and touch panel. MOCK_PHONE is the example of
+    that name for this computer, VIDEO an H.264 file of 1024x768 pixels.
+run bluetooth KERNEL BUSYBOX PROGRAM MOCK_BLUETOOTH ROOT
+    Pairing and the Wi-Fi handshake. MOCK_BLUETOOTH is the ARM example, stripped.
+    ROOT holds Debian's armhf packages libc6 and bluez-test-tools, unpacked.
+
+KERNEL is the build directory of Linux with kernel.config added to
+os/board/kernel.config, PROGRAM the static ARM program built with --features mock. Set
+QEMU to run qemu-system-arm another way, for example in a container that
+publishes port 15288 for the session.
+"""
+import json
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+here = Path(__file__).resolve().parent
+scenario = sys.argv[1]
+kernel, busybox, program, mock, extra = (Path(a).resolve() for a in sys.argv[2:7])
+work = Path(tempfile.mkdtemp(prefix="vm-", dir=program.parent))
+log = work / "serial.log"
+config = work / "conf"
+config.write_text("ssid=car\nkey=correct horse\ninterface=eth0\nidentity=/etc/identity.pem\n"
+                  "test_root=/etc/root.pem\nspeaker=Loopback\nmicrophone=Loopback,1\n")
+files = {
+    "/init": (here / f"init-{scenario}", 0o755), "/bin/busybox": (busybox, 0o755),
+    "/bin/car-projection": (program, 0o755), "/etc/car-projection.conf": (config, 0o600),
+    "/etc/identity.pem": (here / "../data/headunit.pem", 0o600),
+    "/etc/root.pem": (here / "../data/root.pem", 0o600),
+}
+if scenario == "bluetooth":
+    libraries = extra / "usr/lib/arm-linux-gnueabihf"
+    files |= {
+        "/bin/mock-bluetooth": (mock, 0o755), "/bin/btvirt": (extra / "usr/bin/btvirt", 0o755),
+        "/lib/ld-linux-armhf.so.3": (libraries / "ld-linux-armhf.so.3", 0o755),
+        "/lib/libc.so.6": (libraries / "libc.so.6", 0o755),
+    }
+lines = [f"dir /{d} 0755 0 0" for d in "dev proc sys tmp run etc bin lib".split()]
+lines.append("nod /dev/console 0600 0 0 c 5 1")
+lines += [f"file {name} {path.resolve()} {mode:04o} 0 0" for name, (path, mode) in files.items()]
+(work / "list").write_text("\n".join(lines) + "\n")
+with open(work / "ramfs", "wb") as ramfs:
+    subprocess.run([kernel / "usr/gen_init_cpio", "-t", "0", work / "list"], stdout=ramfs, check=True)
+
+vm = subprocess.Popen(shlex.split(os.environ.get("QEMU", "qemu-system-arm")) + [
+    "-machine", "virt", "-cpu", "cortex-a7", "-m", "128", "-smp", "1", "-nodefaults",
+    "-display", "none", "-qmp", "stdio", "-no-reboot", "-serial", f"file:{log}",
+    "-kernel", str(kernel / "arch/arm/boot/zImage"), "-initrd", str(work / "ramfs"),
+    "-global", "virtio-mmio.force-legacy=false", "-device", "virtio-multitouch-device",
+    "-netdev", "user,id=n,hostfwd=tcp::15288-:5288", "-device", "virtio-net-device,netdev=n",
+    "-append", "console=ttyAMA0 rdinit=/init vkms.enable_overlay=1 cma=32M panic=-1",
+], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+stop = threading.Timer(55, vm.kill)
+stop.daemon = True
+stop.start()
+
+
+def qmp(name, **args):
+    print(json.dumps({"execute": name, "arguments": args}), file=vm.stdin, flush=True)
+    while True:
+        response = json.loads(vm.stdout.readline())
+        if "error" in response:
+            raise RuntimeError(response)
+        if "return" in response:
+            return
+
+
+def finger(slot, kind, x=0, y=0):
+    """One multitouch event in pixels of the 1024x768 virtual display."""
+    def event(kind, axis="x", value=0):
+        return {"type": "mtt", "data": {"type": kind, "slot": slot, "axis": axis, "value": value,
+                                        "tracking-id": -1 if kind == "end" else slot + 1}}
+    events = [event(kind)]
+    if kind != "end":
+        events += [event("data", "x", x * 32767 // 1023), event("data", "y", y * 32767 // 767)]
+    qmp("input-send-event", events=events)
+
+
+def serial():
+    text = log.read_text(errors="replace") if log.exists() else ""
+    return text[text.find("SETUP"):] if "SETUP" in text else ""
+
+
+def expect(*texts):
+    for text in texts:
+        while text not in serial():
+            if vm.poll() is not None:
+                sys.exit(f"{serial() or log.read_text()}\nMissing: {text}")
+            time.sleep(0.1)
+
+
+json.loads(vm.stdout.readline())
+qmp("qmp_capabilities")
+expect("READY")
+if scenario == "session":
+    phone = subprocess.Popen([mock, "127.0.0.1:15288", "30", extra], stdout=subprocess.PIPE, text=True)
+    expect("connected to Mock Phone")
+    time.sleep(2)
+    finger(0, "begin", 512, 384)
+    finger(1, "begin", 1023, 767)
+    finger(1, "end")
+    finger(0, "end")
+    time.sleep(6)
+    for slot in range(3):  # The gesture that leaves.
+        finger(slot, "begin", 150 * (slot + 1), 200)
+    report = phone.communicate(timeout=30)[0]
+    print(report)
+    wanted = ["[1, 959, 719]]", "goodbye", "about 440 Hz"]
+    if missing := [text for text in wanted if text not in report]:
+        sys.exit(f"{serial()}\nMissing: {missing}")
+    expect("format=NV12", "EXIT 0")
+else:
+    # Both pages have their first button here.
+    first = 200, 546
+    finger(0, "begin", *first)  # Pair a phone
+    finger(0, "end")
+    expect("PHONE compare")
+    time.sleep(0.5)
+    finger(0, "begin", *first)  # Yes, pair
+    finger(0, "end")
+    expect("PHONE paired", 'PHONE joins car "correct horse"', "PHONES 00:AA:01:01:00:01",
+           "RESTART", "ready, 1 paired", "AGAIN 00:AA:01:01:00:01", "EXIT 0")
+vm.wait()
+print(serial())
+print("passed")

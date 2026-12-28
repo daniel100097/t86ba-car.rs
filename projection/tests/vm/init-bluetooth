@@ -1,0 +1,33 @@
+#!/bin/busybox sh
+# Pairs the daemon with a mock phone over two virtual controllers from BlueZ's
+# btvirt, then loses and finds the phone again.
+export PATH=/bin
+/bin/busybox --install -s /bin
+mount -t devtmpfs devtmpfs /dev
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t tmpfs tmpfs /run
+ifconfig lo 127.0.0.1 up
+ifconfig eth0 10.0.2.15 netmask 255.255.255.0 up
+export CAR_PROJECTION_CONF=/etc/car-projection.conf
+btvirt -B -l2 > /dev/null 2>&1 &
+sleep 2
+echo "SETUP $(ls /sys/class/bluetooth | tr '\n' ' ')"
+car-projection bluetooth &
+sleep 2
+mock-bluetooth 1 00:AA:01:00:00:00 2>&1 &
+sleep 1
+car-projection &
+sleep 1
+echo READY
+sleep 12
+echo "PHONES $(car-projection phones)"
+ls -l /etc/car-bluetooth
+echo "RESTART"
+killall car-projection
+sleep 1
+car-projection bluetooth &
+sleep 7
+echo "AGAIN $(car-projection phones)"
+echo "EXIT 0"
+poweroff -f

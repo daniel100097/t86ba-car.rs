@@ -1,0 +1,29 @@
+#!/bin/busybox sh
+# Runs the receiver on virtual hardware: visl decodes, vkms shows, aloop plays.
+export PATH=/bin
+/bin/busybox --install -s /bin
+mount -t devtmpfs devtmpfs /dev
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t debugfs debugfs /sys/kernel/debug
+mount -t tmpfs tmpfs /run
+ifconfig lo 127.0.0.1 up
+ifconfig eth0 10.0.2.15 netmask 255.255.255.0 up
+route add default gw 10.0.2.2
+echo "SETUP $(uname -r) $(ls /dev/dri /dev/video* /dev/media* /dev/snd | tr '\n' ' ')"
+export CAR_PROJECTION_CONF=/etc/car-projection.conf
+car-projection &
+receiver=$!
+sleep 1
+kill -0 $receiver || { echo "EXIT early"; poweroff -f; }
+echo READY
+sleep 6
+state=$(cat /sys/kernel/debug/dri/*/state 2>/dev/null)
+# Planes that show something, without the lines that change.
+echo "$state" | awk '/^plane/ {on=0; name=$0} /^crtc/ {on=0} /crtc=crtc/ {on=1; print "DRM " name}
+    on && /format=|size=|crtc-pos|src-pos|pitch|offset|zpos/ {print "DRM " $0}'
+grep -E 'VmRSS|VmHWM' /proc/$receiver/status | sed 's/^/MEMORY /'
+awk '{print "CPU " $14 " user " $15 " system ticks"}' /proc/$receiver/stat
+wait $receiver
+echo "EXIT $?"
+poweroff -f

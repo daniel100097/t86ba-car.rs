@@ -1,0 +1,84 @@
+![car.rs](docs/banner.svg)
+
+An open system for the **T86BA car display**, a 7 inch touchscreen with an Allwinner V831/V833. It replaces the complete factory software: Linux 6.18 LTS, a small root filesystem, an interface in Rust and a receiver for wireless Android Auto.
+
+| Start page | Settings |
+| --- | --- |
+| ![Start page with clock and landscape](docs/launcher.png) | ![Sound settings](docs/settings.png) |
+
+> [!WARNING]
+> This is for people who like to take things apart. It erases the factory system, was only ever tested on **one display**, and may leave yours without a working system. Make a flash backup first. It has no reversing camera or parking aid. Use it while parked.
+
+## What works
+
+| Part | State |
+| --- | --- |
+| Display, touch, brightness | Works. |
+| Android Auto, wireless | Works with a Pixel 8: 1280 × 720 at about 50 fps, scrolling and zooming. It starts by itself when the phone is nearby. You need your own [head unit certificate](projection/README.md#what-is-authenticated), none is included. |
+| Wi-Fi, Bluetooth | Work: WPA2 client, access point for the phone, pairing. |
+| Sound | **Not heard yet.** The drivers play without errors, but the test sound was not audible. |
+| Updates | Over SSH with two systems in flash. A system that does not start is replaced by the previous one. |
+| FM transmitter, infrared, wired phones | Not supported. |
+
+The flash still holds a small first stage by Allwinner, which sets up the memory. The Wi-Fi and Bluetooth chips run firmware by Realtek.
+
+## Try the interface on a computer
+
+Needs Rust and, on Linux, X11.
+
+```sh
+cargo run --release -- --demo
+```
+
+## Install it on a display
+
+[Linux on the T86BA](docs/linux.md) explains every step: the tools, the flash backup, the build, a trial run from RAM that leaves the flash alone, and the installation. [Board notes](docs/board.md) list the hardware.
+
+Later updates take half a minute:
+
+```sh
+./os/board/build     # kernel, root filesystem and target/t86ba/system.img
+./os/board/test      # boots that exact image in QEMU, run this before every update
+./os/board/update    # writes the unused slot, then restarts into it
+```
+
+## Connect
+
+**USB:** plug the display into a computer. It appears as a network adapter. Give that adapter the address 10.77.0.1/30, on Debian with [these](deploy/ssh/car-rs-usb) [files](deploy/ssh/10-car-rs.link), then `./deploy/ssh/connect` opens a root shell.
+
+**Wi-Fi:** switch on **Settings → System → SSH over Wi-Fi**, then set `CAR_RS_IP` to the address on the Wi-Fi page. Every script honours it. It closes on the next start.
+
+Only your SSH key can log in, there is no password. The Wi-Fi password is stored unencrypted on the display, readable by root only.
+
+## Change the interface
+
+Start in [src/ui.rs](src/ui.rs). Every page is described once, and [src/view.rs](src/view.rs) uses that description both to paint and to find the control under a finger. [src/landscape.rs](src/landscape.rs) computes the landscape at build time, [src/draw.rs](src/draw.rs) has the drawing primitives.
+
+```sh
+./check                          # format, lints and tests of both programs
+./deploy/ssh/update-ui           # build, send to the display, switch to it
+./deploy/ssh/update-ui --remove  # back to the interface of the installed system
+```
+
+If an interface sent by `update-ui` crashes within ten seconds, the built-in one takes over. A build named `car-rs` on a FAT32 card also runs through **Settings → System → SD card**, with all rights.
+
+The lints in [Cargo.toml](Cargo.toml) are strict on purpose: no panics, no unchecked indexing or number conversions, a reason for every exception and for every line of `unsafe`. The time follows Central European Time, see [src/clock.rs](src/clock.rs).
+
+| Directory | Contents |
+| --- | --- |
+| [src](src) | The interface. No standard library on the display, about 2 MB with all pictures. |
+| [projection](projection) | The Android Auto receiver, without BlueZ, libusb or a graphics toolkit |
+| [os/patches](os/patches) | Linux patches: clocks, pins, display, sound, video decoder, Bluetooth |
+| [os/loader](os/loader) | Boot loader with two system slots |
+| [os/radio](os/radio) | Wi-Fi driver and programs |
+| [os/board](os/board), [deploy](deploy) | Build, tests, installation, SSH |
+
+## Credits
+
+The clock, pin and sound drivers build on work by [Icenowy Zheng](https://github.com/Icenowy) and [y623-mainline](https://github.com/k0tletki/y623-mainline). The Android Auto protocol was learned from aasdk, the `android-auto` crate, AARE and WirelessAndroidAutoDongle, see [projection](projection/README.md#licence). The font is [Outfit](assets/OFL.txt).
+
+## Licence
+
+GPL-3.0-or-later, see [LICENSE](LICENSE). The kernel patches and the loader are GPL-2.0, as their files say. The font is under the SIL Open Font License.
+
+This is a private project. It has no connection to Google, Allwinner, Realtek or the maker of the display. Android Auto is a trademark of Google LLC.

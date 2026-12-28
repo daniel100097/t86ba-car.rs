@@ -1,0 +1,25 @@
+#!/bin/sh
+# Build the UI, send it to the display and switch to it. The system image keeps
+# its own copy, which takes over again if this one crashes on start.
+#   update-ui           install and restart the UI
+#   update-ui --stage   only copy it to /tmp/car-rs.next, for --frame or --check
+#   update-ui --remove  go back to the UI of the installed system
+set -eu
+cd "$(dirname "$0")/../.."
+remote=deploy/ssh/connect
+restart='rm -f /run/ui-failed; kill $(pidof car-rs) 2>/dev/null || :'
+case "$*" in
+    ""|--stage) ;;
+    --remove) exec "$remote" "rm -f /etc/car-rs && sync; $restart" ;;
+    *) echo "usage: $0 [--stage|--remove]" >&2; exit 2 ;;
+esac
+cargo device --locked
+app=target/armv7-unknown-linux-musleabihf/release/car-rs
+sum=$(sha256sum < "$app")
+"$remote" "umask 077; cat > /tmp/car-rs.next && chmod 700 /tmp/car-rs.next &&
+    [ \"\$(sha256sum < /tmp/car-rs.next)\" = '$sum' ] && echo 'Transfer verified'" < "$app"
+[ "${1:-}" != --stage ] || exit 0
+# A full settings partition must leave the working UI in place.
+"$remote" "cp /tmp/car-rs.next /etc/car-rs.next && sync && mv /etc/car-rs.next /etc/car-rs && sync &&
+    rm -f /tmp/car-rs.next && { $restart; } || { rm -f /etc/car-rs.next; exit 1; }"
+echo "Running on the display."

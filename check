@@ -1,0 +1,32 @@
+#!/bin/sh
+# Everything that has to be right before a commit: format, the strict lints of
+# both programs for computers and the display, and all tests.
+set -eu
+cd "$(dirname "$0")"
+arm=armv7-unknown-linux-musleabihf
+out=$(mktemp -d)
+trap 'rm -rf "$out"' EXIT
+# Jobs have build directories of their own, so that none waits for another.
+job() {
+    name=$1 target=$PWD/target/$2 directory=$3
+    shift 3
+    (cd "$directory" && CARGO_TARGET_DIR=$target "$@" > "$out/$name" 2>&1 || touch "$out/$name.failed") &
+}
+job format-launcher check . cargo fmt --check
+job format-receiver check projection cargo fmt --check
+job lint-launcher lint . cargo clippy --locked --all-targets
+job lint-launcher-arm lint-arm . cargo clippy --locked --release --target $arm
+job lint-receiver lint-projection projection cargo clippy --locked --all-targets --features mock
+job lint-receiver-arm lint-projection-arm projection cargo clippy --locked --release --target $arm
+job test-launcher check . cargo test --locked
+job test-receiver projection projection cargo test --locked
+wait
+bad=0
+for failed in "$out"/*.failed; do
+    [ -e "$failed" ] || continue
+    bad=1
+    echo "== $(basename "$failed" .failed)"
+    cat "${failed%.failed}"
+done
+[ $bad = 0 ] && grep -h '^test result' "$out"/test-* | sort | uniq -c
+exit $bad

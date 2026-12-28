@@ -1,0 +1,64 @@
+#!/bin/sh
+# ap start|stop: the access point an Android Auto phone joins, on wlan1. The phone
+# learns its name and key over Bluetooth, both come from car-projection.conf.
+set -eu
+umask 077
+conf=/etc/car-projection.conf
+dir=/run/car-ap
+get() { sed -n "s/^$1 *= *//p" $conf | head -n1; }
+
+stop() {
+    for name in wpa udhcpd; do
+        [ ! -s $dir/$name.pid ] || kill "$(cat $dir/$name.pid)" 2>/dev/null || :
+        rm -f $dir/$name.pid
+    done
+    ifconfig wlan1 0.0.0.0 down 2>/dev/null || :
+}
+
+case "$1" in
+    stop) stop; exit 0 ;;
+    start) ;;
+    *) exit 2 ;;
+esac
+mkdir -p $dir
+up() { [ "$(cat /sys/class/net/wlan1/operstate 2>/dev/null)" = up ]; }
+# Already running, started early by init.
+if [ -s $dir/wpa.pid ] && kill -0 "$(cat $dir/wpa.pid)" 2>/dev/null && up; then exit 0; fi
+stop
+# One radio serves both interfaces, so follow the channel of a connected client.
+# A client that is just going away does not answer, hence the limit.
+freq=
+if [ -S /tmp/car-net/ctrl/wlan0 ]; then
+    freq=$(timeout 1 wpa_cli -p /tmp/car-net/ctrl -i wlan0 status 2>/dev/null | sed -n 's/^freq=//p')
+fi
+# ap_scan=2 starts right away instead of scanning all channels first.
+cat > $dir/wpa.conf <<EOF
+ap_scan=2
+network={
+	ssid="$(get ssid)"
+	psk="$(get key)"
+	mode=2
+	frequency=${freq:-5180}
+	proto=RSN
+	key_mgmt=WPA-PSK
+	pairwise=CCMP
+}
+EOF
+# No router and no DNS: the phone keeps its own internet connection.
+cat > $dir/udhcpd.conf <<EOF
+interface wlan1
+start 10.42.0.10
+end 10.42.0.20
+max_leases 11
+lease_file $dir/leases
+pidfile $dir/udhcpd.pid
+option subnet 255.255.255.0
+option lease 3600
+EOF
+: > $dir/leases
+wpa_supplicant -B -Dnl80211 -iwlan1 -c$dir/wpa.conf -P$dir/wpa.pid > /dev/null
+ifconfig wlan1 10.42.0.1 netmask 255.255.255.0 up
+udhcpd -S $dir/udhcpd.conf 2> /dev/null
+# A phone that looks for the network too early waits long before trying again.
+i=0
+until up || [ $i -ge 50 ]; do sleep 0.1; i=$((i + 1)); done

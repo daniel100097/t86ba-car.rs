@@ -1,0 +1,435 @@
+Port to Linux 6.18.
+
+Timer renames (6.15, 6.16), cfg80211 op signatures (6.13, 6.14, 6.17), CAC
+state per link (6.12), HMAC names that now collide with the kernel library.
+
+Changes the compiler does not ask for:
+- Netdevs created or removed from a cfg80211 op need
+  cfg80211_(un)register_netdevice(), the wiphy mutex is already held there and
+  register_netdevice() would take it again.
+- regulatory_set_wiphy_regd_sync() needs the wiphy mutex. The command thread
+  must not take it, so self managed updates go through the existing worker.
+- external_auth cast the kernel structure to a private copy whose pmkid is an
+  array. It is a pointer since v5.1, SAE in AP mode cached garbage as PMKID.
+
+diff --git a/core/crypto/sha256-prf.c b/core/crypto/sha256-prf.c
+index 642b38f..976bc71 100644
+--- a/core/crypto/sha256-prf.c
++++ b/core/crypto/sha256-prf.c
+@@ -79,12 +79,12 @@ int sha256_prf_bits(const u8 *key, size_t key_len, const char *label,
+ 		plen = buf_len - pos;
+ 		WPA_PUT_LE16(counter_le, counter);
+ 		if (plen >= SHA256_MAC_LEN) {
+-			if (hmac_sha256_vector(key, key_len, 4, addr, len,
++			if (rtw_hmac_sha256_vector(key, key_len, 4, addr, len,
+ 					       &buf[pos]) < 0)
+ 				return -1;
+ 			pos += SHA256_MAC_LEN;
+ 		} else {
+-			if (hmac_sha256_vector(key, key_len, 4, addr, len,
++			if (rtw_hmac_sha256_vector(key, key_len, 4, addr, len,
+ 					       hash) < 0)
+ 				return -1;
+ 			os_memcpy(&buf[pos], hash, plen);
+diff --git a/core/crypto/sha256.c b/core/crypto/sha256.c
+index ea5d9e3..002b833 100644
+--- a/core/crypto/sha256.c
++++ b/core/crypto/sha256.c
+@@ -14,7 +14,7 @@
+ 
+ 
+ /**
+- * hmac_sha256_vector - HMAC-SHA256 over data vector (RFC 2104)
++ * rtw_hmac_sha256_vector - HMAC-SHA256 over data vector (RFC 2104)
+  * @key: Key for HMAC operations
+  * @key_len: Length of the key in bytes
+  * @num_elem: Number of elements in the data vector
+@@ -23,7 +23,7 @@
+  * @mac: Buffer for the hash (32 bytes)
+  * Returns: 0 on success, -1 on failure
+  */
+-int hmac_sha256_vector(const u8 *key, size_t key_len, size_t num_elem,
++int rtw_hmac_sha256_vector(const u8 *key, size_t key_len, size_t num_elem,
+ 		       const u8 *addr[], const size_t *len, u8 *mac)
+ {
+ 	unsigned char k_pad[64]; /* padding - key XORd with ipad/opad */
+@@ -89,7 +89,7 @@ int hmac_sha256_vector(const u8 *key, size_t key_len, size_t num_elem,
+ 
+ 
+ /**
+- * hmac_sha256 - HMAC-SHA256 over data buffer (RFC 2104)
++ * rtw_hmac_sha256 - HMAC-SHA256 over data buffer (RFC 2104)
+  * @key: Key for HMAC operations
+  * @key_len: Length of the key in bytes
+  * @data: Pointers to the data area
+@@ -97,8 +97,8 @@ int hmac_sha256_vector(const u8 *key, size_t key_len, size_t num_elem,
+  * @mac: Buffer for the hash (32 bytes)
+  * Returns: 0 on success, -1 on failure
+  */
+-int hmac_sha256(const u8 *key, size_t key_len, const u8 *data,
++int rtw_hmac_sha256(const u8 *key, size_t key_len, const u8 *data,
+ 		size_t data_len, u8 *mac)
+ {
+-	return hmac_sha256_vector(key, key_len, 1, &data, &data_len, mac);
++	return rtw_hmac_sha256_vector(key, key_len, 1, &data, &data_len, mac);
+ }
+diff --git a/core/crypto/sha256.h b/core/crypto/sha256.h
+index 5219022..f579d12 100644
+--- a/core/crypto/sha256.h
++++ b/core/crypto/sha256.h
+@@ -11,9 +11,9 @@
+ 
+ #define SHA256_MAC_LEN 32
+ 
+-int hmac_sha256_vector(const u8 *key, size_t key_len, size_t num_elem,
++int rtw_hmac_sha256_vector(const u8 *key, size_t key_len, size_t num_elem,
+ 		       const u8 *addr[], const size_t *len, u8 *mac);
+-int hmac_sha256(const u8 *key, size_t key_len, const u8 *data,
++int rtw_hmac_sha256(const u8 *key, size_t key_len, const u8 *data,
+ 		size_t data_len, u8 *mac);
+ int sha256_prf(const u8 *key, size_t key_len, const char *label,
+ 	       const u8 *data, size_t data_len, u8 *buf, size_t buf_len);
+@@ -23,7 +23,7 @@ int sha256_prf_bits(const u8 *key, size_t key_len, const char *label,
+ void tls_prf_sha256(const u8 *secret, size_t secret_len,
+ 		    const char *label, const u8 *seed, size_t seed_len,
+ 		    u8 *out, size_t outlen);
+-int hmac_sha256_kdf(const u8 *secret, size_t secret_len,
++int rtw_hmac_sha256_kdf(const u8 *secret, size_t secret_len,
+ 		    const char *label, const u8 *seed, size_t seed_len,
+ 		    u8 *out, size_t outlen);
+ 
+diff --git a/core/rtw_chplan.c b/core/rtw_chplan.c
+index b9f3d49..1ceb76b 100644
+--- a/core/rtw_chplan.c
++++ b/core/rtw_chplan.c
+@@ -3453,7 +3453,11 @@ u8 rtw_set_chplan_hdl(_adapter *adapter, u8 *pbuf)
+ 
+ #ifdef CONFIG_IOCTL_CFG80211
+ 	if (rtw_get_chplan_cmd(adapter, RTW_CMDF_DIRECTLY, &chplan) == _SUCCESS) {
+-		if (!param->rtnl_lock_needed)
++		/* A self-managed wiphy needs the wiphy mutex, which a cfg80211 op
++		 * may hold while it waits for this command thread. Use the worker.
++		 */
++		if (!param->rtnl_lock_needed
++			&& !rtw_regd_is_wiphy_self_managed(adapter_to_wiphy(adapter)))
+ 			rtw_regd_change_complete_sync(adapter_to_wiphy(adapter), chplan, 0);
+ 		else
+ 			rtw_warn_on(rtw_regd_change_complete_async(adapter_to_wiphy(adapter), chplan) != _SUCCESS);
+diff --git a/core/rtw_mlme_ext.c b/core/rtw_mlme_ext.c
+index c8c6155..588dd00 100644
+--- a/core/rtw_mlme_ext.c
++++ b/core/rtw_mlme_ext.c
+@@ -16301,7 +16299,7 @@ void rtw_set_external_auth_status(_adapter *padapter,
+ #ifdef CONFIG_IOCTL_CFG80211
+ 	struct net_device *dev = padapter->pnetdev;
+ 	struct wiphy *wiphy = adapter_to_wiphy(padapter);
+-	struct rtw_external_auth_params params;
++	struct cfg80211_external_auth_params params = {0};
+ 
+ 	/* convert data to external_auth_params */
+ 	params.action = RTW_GET_BE32((u8 *)data);
+@@ -16310,7 +16308,7 @@ void rtw_set_external_auth_status(_adapter *padapter,
+ 	params.ssid.ssid_len = RTW_GET_BE64((u8 *)data + 42);
+ 	params.key_mgmt_suite = RTW_GET_BE32((u8 *)data + 58);
+ 	params.status = RTW_GET_BE16((u8 *)data + 62);
+-	_rtw_memcpy(&params.pmkid, (u8 *)data + 64, PMKID_LEN);
++	params.pmkid = (u8 *)data + 64;
+ 
+ 	rtw_cfg80211_external_auth_status(wiphy, dev, &params);
+ #endif /* CONFIG_IOCTL_CFG80211 */
+diff --git a/include/osdep_service_linux.h b/include/osdep_service_linux.h
+index 9a39434..9f297a4 100644
+--- a/include/osdep_service_linux.h
++++ b/include/osdep_service_linux.h
+@@ -371,7 +371,9 @@ static inline void timer_hdl(struct timer_list *in_timer)
+ static inline void timer_hdl(unsigned long cntx)
+ #endif
+ {
+-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 14, 0))
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 16, 0))
++	_timer *ptimer = timer_container_of(ptimer, in_timer, timer);
++#elif (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 14, 0))
+ 	_timer *ptimer = from_timer(ptimer, in_timer, timer);
+ #else
+ 	_timer *ptimer = (_timer *)cntx;
+@@ -404,6 +406,11 @@ __inline static void _set_timer(_timer *ptimer, u32 delay_time)
+ 	mod_timer(&ptimer->timer , (jiffies + (delay_time * HZ / 1000)));
+ }
+ 
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 15, 0))
++#define del_timer(t)		timer_delete(t)
++#define del_timer_sync(t)	timer_delete_sync(t)
++#endif
++
+ __inline static void _cancel_timer(_timer *ptimer, u8 *bcancelled)
+ {
+ 	*bcancelled = del_timer_sync(&ptimer->timer) == 1 ? 1 : 0;
+diff --git a/os_dep/linux/ioctl_cfg80211.c b/os_dep/linux/ioctl_cfg80211.c
+index 5527425..87bda2b 100644
+--- a/os_dep/linux/ioctl_cfg80211.c
++++ b/os_dep/linux/ioctl_cfg80211.c
+@@ -3517,7 +3517,11 @@ static void cfg80211_rtw_abort_scan(struct wiphy *wiphy,
+ }
+ #endif
+ 
+-static int cfg80211_rtw_set_wiphy_params(struct wiphy *wiphy, u32 changed)
++static int cfg80211_rtw_set_wiphy_params(struct wiphy *wiphy,
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 17, 0))
++	int radio_idx,
++#endif
++	u32 changed)
+ {
+ #if 0
+ 	struct iwm_priv *iwm = wiphy_to_iwm(wiphy);
+@@ -4563,6 +4567,9 @@ static int cfg80211_rtw_set_txpower(struct wiphy *wiphy,
+ #if (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 8, 0))
+ 	struct wireless_dev *wdev,
+ #endif
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 17, 0))
++	int radio_idx,
++#endif
+ #if (LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 36)) || defined(COMPAT_KERNEL_RELEASE)
+ 	enum nl80211_tx_power_setting type, int mbm)
+ #else
+@@ -4624,6 +4631,12 @@ exit:
+ static int cfg80211_rtw_get_txpower(struct wiphy *wiphy,
+ #if (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 8, 0))
+ 	struct wireless_dev *wdev,
++#endif
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 17, 0))
++	int radio_idx,
++#endif
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 14, 0))
++	unsigned int link_id,
+ #endif
+ 	int *dbm)
+ {
+@@ -5042,7 +5055,11 @@ static int rtw_cfg80211_add_monitor_if(_adapter *padapter, char *name, struct ne
+ 	mon_wdev->iftype = NL80211_IFTYPE_MONITOR;
+ 	mon_ndev->ieee80211_ptr = mon_wdev;
+ 
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 12, 0))
++	ret = cfg80211_register_netdevice(mon_ndev);
++#else
+ 	ret = register_netdevice(mon_ndev);
++#endif
+ 	if (ret)
+ 		goto out;
+ 
+@@ -6814,7 +6831,11 @@ static int cfg80211_rtw_del_virtual_intf(struct wiphy *wiphy,
+ 		pwdev_priv = adapter_wdev_data(adapter);
+ 
+ 		if (ndev == pwdev_priv->pmon_ndev) {
++		#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 12, 0))
++			cfg80211_unregister_netdevice(ndev);
++		#else
+ 			unregister_netdevice(ndev);
++		#endif
+ 			pwdev_priv->pmon_ndev = NULL;
+ 			pwdev_priv->ifname_mon[0] = '\0';
+ 			RTW_INFO(FUNC_NDEV_FMT" remove monitor ndev\n", FUNC_NDEV_ARG(ndev));
+@@ -6941,6 +6962,9 @@ static void rtw_get_chbwoff_from_cfg80211_chan_def(
+ #endif /* (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 8, 0)) */
+ 
+ static int cfg80211_rtw_set_monitor_channel(struct wiphy *wiphy
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 13, 0))
++	, struct net_device *dev
++#endif
+ #if (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 8, 0))
+ 	, struct cfg80211_chan_def *chandef
+ #else
+@@ -7000,7 +7024,7 @@ void rtw_cfg80211_external_auth_request(_adapter *padapter, union recv_frame *rf
+ 	struct cfg80211_external_auth_params params = {0};
+ 	struct net_device *netdev = wdev_to_ndev(wdev);
+ 
+-	params.action = EXTERNAL_AUTH_START;
++	params.action = NL80211_EXTERNAL_AUTH_START;
+ 	_rtw_memcpy(params.bssid, get_my_bssid(&pmlmeinfo->network), ETH_ALEN);
+ 	params.ssid.ssid_len = pmlmeinfo->network.Ssid.SsidLength;
+ 	_rtw_memcpy(params.ssid.ssid, pmlmeinfo->network.Ssid.Ssid,
+@@ -10471,15 +10495,14 @@ int cfg80211_rtw_external_auth(struct wiphy *wiphy, struct net_device *dev,
+ 
+ 	RTW_INFO(FUNC_NDEV_FMT"\n", FUNC_NDEV_ARG(dev));
+ 
+-	rtw_cfg80211_external_auth_status(wiphy, dev,
+-		(struct rtw_external_auth_params *)params);
++	rtw_cfg80211_external_auth_status(wiphy, dev, params);
+ 
+ 	return 0;
+ }
+ #endif
+ 
+ void rtw_cfg80211_external_auth_status(struct wiphy *wiphy, struct net_device *dev,
+-	struct rtw_external_auth_params *params)
++	struct cfg80211_external_auth_params *params)
+ {
+ 	PADAPTER padapter = (_adapter *)rtw_netdev_priv(dev);
+ 	struct security_priv *psecuritypriv = &padapter->securitypriv;
+@@ -10509,9 +10532,9 @@ void rtw_cfg80211_external_auth_status(struct wiphy *wiphy, struct net_device *d
+ 		psta->state |= WIFI_FW_AUTH_SUCCESS;
+ 		psta->expire_to = padapter->stapriv.assoc_to;
+ 
+-		/* ToDo: Kernel v5.1 pmkid is pointer */
+-		/* RTW_INFO_DUMP("PMKID:", params->pmkid, PMKID_LEN); */
+-		_rtw_set_pmksa(dev, params->bssid, params->pmkid);
++		/* pmkid is a pointer since v5.1 and only set if user space sent it */
++		if (params->pmkid)
++			_rtw_set_pmksa(dev, params->bssid, (u8 *)params->pmkid);
+ 
+ 		_enter_critical_bh(&psta->lock, &irqL);
+ 		if ((psta->auth_len != 0) && (psta->pauth_frame != NULL)) {
+diff --git a/os_dep/linux/ioctl_cfg80211.h b/os_dep/linux/ioctl_cfg80211.h
+index 8f56e31..3140a48 100644
+--- a/os_dep/linux/ioctl_cfg80211.h
++++ b/os_dep/linux/ioctl_cfg80211.h
+@@ -213,20 +213,6 @@ struct rtw_wdev_priv {
+ 
+ };
+ 
+-enum external_auth_action {
+-	EXTERNAL_AUTH_START,
+-	EXTERNAL_AUTH_ABORT,
+-};
+-
+-struct rtw_external_auth_params {
+-	enum external_auth_action action;
+-	u8 bssid[ETH_ALEN]__aligned(2);
+-	struct cfg80211_ssid ssid;
+-	unsigned int key_mgmt_suite;
+-	u16 status;
+-	u8 pmkid[PMKID_LEN];
+-};
+-
+ bool rtw_cfg80211_is_connect_requested(_adapter *adapter);
+ 
+ #if RTW_CFG80211_BLOCK_STA_DISCON_EVENT
+@@ -380,7 +366,7 @@ void rtw_cfg80211_rx_probe_request(_adapter *padapter, union recv_frame *rframe)
+ 
+ void rtw_cfg80211_external_auth_request(_adapter *padapter, union recv_frame *rframe);
+ void rtw_cfg80211_external_auth_status(struct wiphy *wiphy, struct net_device *dev,
+-	struct rtw_external_auth_params *params);
++	struct cfg80211_external_auth_params *params);
+ 
+ bool rtw_cfg80211_pwr_mgmt(_adapter *adapter);
+ #ifdef CONFIG_RTW_80211K
+diff --git a/os_dep/linux/os_intfs.c b/os_dep/linux/os_intfs.c
+index 41267d1..15112fb 100644
+--- a/os_dep/linux/os_intfs.c
++++ b/os_dep/linux/os_intfs.c
+@@ -2134,7 +2135,12 @@ int rtw_os_ndev_register(_adapter *adapter, const char *name)
+ 	if (rtnl_lock_needed)
+ 		ret = (register_netdev(ndev) == 0) ? _SUCCESS : _FAIL;
+ 	else
++	#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 12, 0))
++		/* called from add_virtual_intf with the wiphy mutex held */
++		ret = (cfg80211_register_netdevice(ndev) == 0) ? _SUCCESS : _FAIL;
++	#else
+ 		ret = (register_netdevice(ndev) == 0) ? _SUCCESS : _FAIL;
++	#endif
+ 
+ 	if (ret == _SUCCESS)
+ 		adapter->registered = 1;
+@@ -2183,7 +2189,11 @@ void rtw_os_ndev_unregister(_adapter *adapter)
+ 		if (rtnl_lock_needed)
+ 			unregister_netdev(netdev);
+ 		else
++		#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 12, 0))
++			cfg80211_unregister_netdevice(netdev);
++		#else
+ 			unregister_netdevice(netdev);
++		#endif
+ 	}
+ 
+ #if defined(CONFIG_IOCTL_CFG80211) && !defined(RTW_SINGLE_WIPHY)
+diff --git a/os_dep/linux/wifi_regd.c b/os_dep/linux/wifi_regd.c
+index 6c83f90..81700f7 100644
+--- a/os_dep/linux/wifi_regd.c
++++ b/os_dep/linux/wifi_regd.c
+@@ -405,7 +405,12 @@ void rtw_update_wiphy_regd(struct wiphy *wiphy, struct get_chplan_resp *chplan,
+ 		rtnl_lock();
+ 
+ 	#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 12, 0))
++	/* cfg80211 requires RTNL and the wiphy mutex here. Never reached from a
++	 * cfg80211 op or the command thread, see rtw_set_chplan_hdl().
++	 */
++	wiphy_lock(wiphy);
+ 	ret = regulatory_set_wiphy_regd_sync(wiphy, regd);
++	wiphy_unlock(wiphy);
+ 	#else
+ 	ret = regulatory_set_wiphy_regd_sync_rtnl(wiphy, regd);
+ 	#endif
+@@ -939,6 +944,14 @@ static void rtw_regd_async_regd_change_list_free(struct wiphy *wiphy)
+ }
+ 
+ #if CONFIG_RTW_CFG80211_CAC_EVENT
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0))
++#define rtw_wdev_cac_started(wdev) ((wdev)->links[0].cac_started)
++#define rtw_cfg80211_cac_event_link0(dev, chdef, event, gfp) cfg80211_cac_event(dev, chdef, event, gfp, 0)
++#else
++#define rtw_wdev_cac_started(wdev) ((wdev)->cac_started)
++#define rtw_cfg80211_cac_event_link0(dev, chdef, event, gfp) cfg80211_cac_event(dev, chdef, event, gfp)
++#endif
++
+ static bool rtw_cfg80211_get_radar_event_chdef(struct wiphy *wiphy, struct cfg80211_chan_def *chdef
+ 	, u8 cch, enum channel_width bw, const char *caller)
+ {
+@@ -999,7 +1012,7 @@ static void async_cac_change_work_hdl(_workitem *work)
+ 		evt = LIST_CONTAINOR(list, struct async_cac_change_evt, list);
+ 
+ 		rtnl_lock();
+-		cfg80211_cac_event(evt->netdev, &evt->chandef, evt->event, GFP_KERNEL);
++		rtw_cfg80211_cac_event_link0(evt->netdev, &evt->chandef, evt->event, GFP_KERNEL);
+ 		rtnl_unlock();
+ 
+ 		rtw_mfree(evt, sizeof(*evt));
+@@ -1090,7 +1103,7 @@ static void rtw_cfg80211_cac_event(struct rf_ctl_t *rfctl, u8 band_idx
+ 		if (async)
+ 			cfg80211_cac_event_async(iface->pnetdev, &chdef, event);
+ 		else
+-			cfg80211_cac_event(iface->pnetdev, &chdef, event, GFP_KERNEL);
++			rtw_cfg80211_cac_event_link0(iface->pnetdev, &chdef, event, GFP_KERNEL);
+ 	}
+ }
+ 
+@@ -1128,7 +1141,7 @@ void rtw_cfg80211_cac_finished_event(struct rf_ctl_t *rfctl, u8 band_idx
+ 		if (!iface || !(ifbmp & BIT(iface->iface_id)))
+ 			continue;
+ 		/* finish only for wdev with cac_started */
+-		if (!iface->rtw_wdev || !iface->rtw_wdev->cac_started)
++		if (!iface->rtw_wdev || !rtw_wdev_cac_started(iface->rtw_wdev))
+ 			ifbmp &= ~BIT(iface->iface_id);
+ 	}
+ 
+@@ -1151,7 +1164,7 @@ void rtw_cfg80211_cac_aborted_event(struct rf_ctl_t *rfctl, u8 band_idx
+ 		if (!iface || !(ifbmp & BIT(iface->iface_id)))
+ 			continue;
+ 		/* abort only for wdev with cac_started */
+-		if (!iface->rtw_wdev || !iface->rtw_wdev->cac_started)
++		if (!iface->rtw_wdev || !rtw_wdev_cac_started(iface->rtw_wdev))
+ 			ifbmp &= ~BIT(iface->iface_id);
+ 	}
+ 
+@@ -1238,9 +1251,9 @@ void rtw_cfg80211_cac_force_finished(struct rf_ctl_t *rfctl, u8 band_idx
+ 			started_ifbmp &= ~BIT(iface->iface_id);
+ 			continue;
+ 		}
+-		if (need_start && iface->rtw_wdev->cac_started)
++		if (need_start && rtw_wdev_cac_started(iface->rtw_wdev))
+ 			started_ifbmp &= ~BIT(iface->iface_id);
+-		else if (!need_start && !iface->rtw_wdev->cac_started)
++		else if (!need_start && !rtw_wdev_cac_started(iface->rtw_wdev))
+ 			finished_ifbmp &= ~BIT(iface->iface_id);
+ 	}
+ 
+diff --git a/os_dep/linux/wifi_regd.h b/os_dep/linux/wifi_regd.h
+index d8c04ec..0a66d16 100644
+--- a/os_dep/linux/wifi_regd.h
++++ b/os_dep/linux/wifi_regd.h
+@@ -63,6 +63,7 @@ void rtw_regd_free_du_wdev(struct wiphy *wiphy);
+ #endif /* CONFIG_RTW_CFG80211_CAC_EVENT */
+ 
+ int rtw_regd_init(struct wiphy *wiphy);
++bool rtw_regd_is_wiphy_self_managed(struct wiphy *wiphy);
+ void rtw_regd_deinit(struct wiphy *wiphy);
+ 
+ #endif /* __WIFI_REGD_H__ */

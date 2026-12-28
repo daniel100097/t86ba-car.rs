@@ -1,0 +1,6 @@
+[target.armv7-unknown-linux-musleabihf]
+linker = "rust-lld"
+rustflags = ["-C", "target-cpu=cortex-a7", "-C", "link-arg=-lc"]
+
+[alias]
+device = "build --release --target armv7-unknown-linux-musleabihf"

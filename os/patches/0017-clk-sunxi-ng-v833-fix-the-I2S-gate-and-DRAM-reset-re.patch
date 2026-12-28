@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: car-rs <car-rs@localhost>
+Date: Mon, 28 Dec 2026 21:56:18 +0100
+Subject: [PATCH 17/19] clk: sunxi-ng: v833: fix the I2S gate and DRAM reset
+ registers
+
+The vendor clock table and the register state of the stock system both have
+the I2S gates at 0xa1c. The DRAM reset sits next to its gate at 0x80c.
+---
+ drivers/clk/sunxi-ng/ccu-sun8i-v833.c | 10 +++++-----
+ 1 file changed, 5 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/clk/sunxi-ng/ccu-sun8i-v833.c b/drivers/clk/sunxi-ng/ccu-sun8i-v833.c
+index a0b72e9..f97774b 100644
+--- a/drivers/clk/sunxi-ng/ccu-sun8i-v833.c
++++ b/drivers/clk/sunxi-ng/ccu-sun8i-v833.c
+@@ -439,8 +439,8 @@ static struct ccu_div i2s1_clk = {
+ 	},
+ };
+ 
+-static SUNXI_CCU_GATE(bus_i2s0_clk, "bus-i2s0", "apb1", 0xa2c, BIT(0), 0);
+-static SUNXI_CCU_GATE(bus_i2s1_clk, "bus-i2s1", "apb1", 0xa2c, BIT(1), 0);
++static SUNXI_CCU_GATE(bus_i2s0_clk, "bus-i2s0", "apb1", 0xa1c, BIT(0), 0);
++static SUNXI_CCU_GATE(bus_i2s1_clk, "bus-i2s1", "apb1", 0xa1c, BIT(1), 0);
+ 
+ static SUNXI_CCU_M_WITH_MUX_GATE(audio_codec_1x_clk, "audio-codec-1x",
+ 				 audio_parents, 0xa50,
+@@ -824,7 +824,7 @@ static struct ccu_reset_map sun8i_v833_ccu_resets[] = {
+ 	[RST_BUS_DBG]		= { 0x78c, BIT(16) },
+ 	[RST_BUS_PSI]		= { 0x79c, BIT(16) },
+ 	[RST_BUS_PWM]		= { 0x7ac, BIT(16) },
+-	[RST_BUS_DRAM]		= { 0x70c, BIT(16) },
++	[RST_BUS_DRAM]		= { 0x80c, BIT(16) },
+ 	[RST_BUS_MMC0]		= { 0x84c, BIT(16) },
+ 	[RST_BUS_MMC1]		= { 0x84c, BIT(17) },
+ 	[RST_BUS_MMC2]		= { 0x84c, BIT(18) },
+@@ -842,8 +842,8 @@ static struct ccu_reset_map sun8i_v833_ccu_resets[] = {
+ 	[RST_BUS_EMAC0]		= { 0x97c, BIT(16) },
+ 	[RST_BUS_GPADC]		= { 0x9ec, BIT(16) },
+ 	[RST_BUS_THS]		= { 0x9fc, BIT(16) },
+-	[RST_BUS_I2S0]		= { 0xa2c, BIT(16) },
+-	[RST_BUS_I2S1]		= { 0xa2c, BIT(17) },
++	[RST_BUS_I2S0]		= { 0xa1c, BIT(16) },
++	[RST_BUS_I2S1]		= { 0xa1c, BIT(17) },
+ 	[RST_BUS_AUDIO_CODEC]	= { 0xa5c, BIT(16) },
+ 
+ 	[RST_USB_PHY0]		= { 0xa70, BIT(30) },

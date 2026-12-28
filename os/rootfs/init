@@ -1,0 +1,117 @@
+#!/bin/busybox sh
+# USB SSH comes up first, so a broken display or application never locks us out.
+export PATH=/bin:/sbin:/usr/bin HOME=/root
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mountpoint -q /dev || mount -t devtmpfs devtmpfs /dev
+mkdir -p /dev/pts
+mount -t devpts devpts /dev/pts
+mount -t tmpfs -o mode=0755 tmpfs /run
+mount -t tmpfs -o mode=1777 tmpfs /tmp
+mount -t configfs configfs /sys/kernel/config
+mount -t debugfs debugfs /sys/kernel/debug
+mount -t pstore pstore /sys/fs/pstore 2>/dev/null
+log() { echo "car.rs: $*" > /dev/kmsg; }
+
+# A system started from flash keeps settings in the data partition, over /etc.
+# A FEL boot has no slot on its command line and leaves flash alone.
+data=mtd:data
+if grep -q car.test /proc/cmdline; then data=mtd0; ifconfig lo:1 10.77.0.2; fi
+if grep -q 'car.slot=[ab]' /proc/cmdline; then
+    if mount -t jffs2 -o noatime $data /data && mkdir -p /data/etc /data/.work; then
+        mount -t overlay -o lowerdir=/etc,upperdir=/data/etc,workdir=/data/.work etc /etc ||
+            log "settings are unavailable"
+    else
+        log "no data partition"
+    fi
+fi
+hostname car
+ifconfig lo up
+hwclock -s -u -f /dev/rtc0 2>/dev/null
+
+g=/sys/kernel/config/usb_gadget/car
+if mkdir $g; then
+    echo 0x1d6b > $g/idVendor
+    echo 0x0104 > $g/idProduct
+    mkdir $g/strings/0x409 $g/configs/c.1 $g/functions/ncm.usb0
+    echo CAR-RS-01 > $g/strings/0x409/serialnumber
+    echo car.rs > $g/strings/0x409/manufacturer
+    echo 'car.rs USB network' > $g/strings/0x409/product
+    echo 02:ca:00:00:00:01 > $g/functions/ncm.usb0/host_addr
+    echo 02:ca:00:00:00:02 > $g/functions/ncm.usb0/dev_addr
+    ln -s $g/functions/ncm.usb0 $g/configs/c.1/
+    ls /sys/class/udc | head -n1 > $g/UDC &&
+        ifconfig usb0 10.77.0.2 netmask 255.255.255.252 up
+fi
+# Without the installed host key, a temporary one still allows a rescue login.
+key=/etc/car-ssh/host_ed25519
+[ -s $key ] || { log "no host key, using a temporary one"; key=/run/host_ed25519; }
+[ -s $key ] || dropbearkey -t ed25519 -f $key > /dev/null 2>&1
+dropbear -p 10.77.0.2:22 -D /etc/car-ssh -r $key -P /run/ssh.pid 2> /run/ssh.log
+sed 's/^/car.rs: ssh: /' /run/ssh.log > /dev/kmsg
+
+# User space is alive from here on. Without this the board resets after 16 s.
+watchdog -T 16 -t 5 /dev/watchdog
+
+# The country decides whether our access point may use 5 GHz.
+insmod /lib/modules/8733bs.ko rtw_country_code="$(cat /etc/car-country)" || log "no Wi-Fi driver"
+# Bluetooth asked for its firmware before the root file system was there.
+if [ ! -e /sys/class/bluetooth/hci0 ]; then
+    echo serial0-0 > /sys/bus/serial/drivers/hci_uart_h5/unbind
+    echo serial0-0 > /sys/bus/serial/drivers/hci_uart_h5/bind
+fi 2>/dev/null
+
+# Android Auto: a network of its own with a random key, then the Bluetooth side.
+if [ ! -s /etc/car-projection.conf ]; then
+    (umask 077; printf 'ssid = car.rs\nkey = %s\n' "$(tr -dc a-km-z2-9 < /dev/urandom | head -c 16)" \
+        > /etc/car-projection.conf)
+fi
+# With automatic start on, the phone should find our network right away.
+if [ -s /etc/car-phone ] && [ -s /etc/car-projection.pem ]; then /usr/lib/car/ap start & fi
+while :; do
+    # The controller takes some seconds to load its firmware.
+    until [ -e /sys/class/bluetooth/hci0 ]; do sleep 0.2; done
+    car-projection bluetooth > /tmp/car-bluetooth.log 2>&1
+    sleep 5
+done &
+
+# os/board/test checks this very file system in an emulator.
+if [ $data = mtd0 ]; then
+    mkdir /run/probe
+    mount -t squashfs -o ro /dev/vdb /run/probe
+    exec /run/probe/run
+fi
+
+# A new system has to reach settings, SSH and UI within half a minute. If not, it
+# restarts, and after three attempts os/loader goes back to the previous one.
+(
+    sleep 30
+    if pidof car-rs >/dev/null && pidof dropbear >/dev/null && [ "$key" != /run/host_ed25519 ]; then
+        car-rs --healthy
+    else
+        car-rs --unhealthy || reboot -f
+    fi 2>&1 | sed 's/^/car.rs: /' > /dev/kmsg
+) &
+
+# deploy/ssh/update-ui puts a newer UI into /etc. If that one dies right away, the
+# built-in UI takes over until the next start.
+first=1
+while :; do
+    [ $first = 1 ] || sleep 1
+    first=0
+    if [ ! -c /dev/fb0 ] || [ -f /run/car-rs.stop ]; then continue; fi
+    ui=/bin/car-rs
+    if [ -x /etc/car-rs ] && [ ! -e /run/ui-failed ]; then ui=/etc/car-rs; fi
+    started=$(cut -d. -f1 /proc/uptime)
+    $ui > /tmp/car-rs.log 2>&1
+    code=$?
+    log "$ui exited with $code"
+    if [ $code = 42 ]; then
+        # Confirmed on screen: run the build from the SD card once.
+        if cp /tmp/car-sd/car-rs /tmp/car-app && chmod 700 /tmp/car-app; then /tmp/car-app; fi
+        rm -f /tmp/car-app
+    elif [ $ui = /etc/car-rs ] && [ $(($(cut -d. -f1 /proc/uptime) - started)) -lt 10 ]; then
+        touch /run/ui-failed
+    fi
+    umount /tmp/car-sd 2>/dev/null
+done

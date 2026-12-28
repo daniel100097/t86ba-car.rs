@@ -1,0 +1,96 @@
+Silence harmless warnings so real ones stand out.
+
+Empty debug macros, empty if bodies, zero length array.
+
+diff --git a/core/rtw_ap.c b/core/rtw_ap.c
+index ea7e94f..4867683 100644
+--- a/core/rtw_ap.c
++++ b/core/rtw_ap.c
+@@ -6148,9 +6148,8 @@ fwd_chk:
+ 			goto set_act_fwd;
+ 		else
+ 			goto exit;
+-	} else
++	}
+ #endif
+-	;
+ 
+ 	xframe = rtw_alloc_xmitframe(&adapter->xmitpriv, os_qid);
+ 	if (!xframe) {
+diff --git a/core/rtw_mlme_ext.c b/core/rtw_mlme_ext.c
+index c8c6155..588dd00 100644
+--- a/core/rtw_mlme_ext.c
++++ b/core/rtw_mlme_ext.c
+@@ -1877,13 +1877,11 @@ unsigned int OnAuth(_adapter *padapter, union recv_frame *precv_frame)
+ 			rtw_stapriv_asoc_list_lock(pstapriv);
+ 			if (rtw_is_list_empty(&pstat->asoc_list) == _FALSE) {
+ 				rtw_stapriv_asoc_list_del(pstapriv, pstat);
+-				if (pstat->expire_to > 0)
+-					;/* TODO: STA re_auth within expire_to */
++				/* TODO: STA re_auth within expire_to */
+ 			}
+ 			rtw_stapriv_asoc_list_unlock(pstapriv);
+ 
+-			if (seq == 1)
+-				; /* TODO: STA re_auth and auth timeout */
++			/* TODO: STA re_auth and auth timeout if (seq == 1) */
+ 
+ 		}
+ 	}
+diff --git a/hal/hal_pwr_table.h b/hal/hal_pwr_table.h
+index 08e1f43..46806de 100644
+--- a/hal/hal_pwr_table.h
++++ b/hal/hal_pwr_table.h
+@@ -35,7 +35,7 @@ struct lmt_reg_exc {
+ 	_list list;
+ 	char country[2];
+ 	u8 domain;
+-	char reg_name[0];
++	char reg_name[];
+ };
+ 
+ struct lmt_2g_t {
+diff --git a/hal/phydm/halrf/halrf_debug.h b/hal/phydm/halrf/halrf_debug.h
+index c13f3c5..9b6c224 100644
+--- a/hal/phydm/halrf/halrf_debug.h
++++ b/hal/phydm/halrf/halrf_debug.h
+@@ -115,7 +115,7 @@ static __inline void RF_DBG(struct dm_struct *dm, int comp, char *fmt, ...)
+ #endif
+ }
+ #else
+-#define RF_DBG(dm, comp, fmt, args...)
++#define RF_DBG(dm, comp, fmt, args...)	do {} while (0)
+ #endif
+ 
+ #endif /*#if DBG*/
+diff --git a/hal/phydm/phydm_debug.h b/hal/phydm/phydm_debug.h
+index 29887e0..91ba3e6 100644
+--- a/hal/phydm/phydm_debug.h
++++ b/hal/phydm/phydm_debug.h
+@@ -242,9 +242,9 @@ static __inline void PHYDM_DBG_F(PDM_ODM_T dm, int comp, char *fmt, ...)
+ 
+ #elif defined(DM_ODM_CE_MAC80211_V2)
+ 
+-#define PHYDM_DBG(dm, comp, fmt, args...)
+-#define PHYDM_DBG_F(dm, comp, fmt, args...)
+-#define PHYDM_PRINT_ADDR(dm, comp, title_str, addr)
++#define PHYDM_DBG(dm, comp, fmt, args...)	do {} while (0)
++#define PHYDM_DBG_F(dm, comp, fmt, args...)	do {} while (0)
++#define PHYDM_PRINT_ADDR(dm, comp, title_str, addr)	do {} while (0)
+ 
+ #else
+ 
+@@ -307,10 +307,10 @@ static __inline void PHYDM_DBG_F(struct dm_struct *dm, int comp, char *fmt, ...)
+ {
+ }
+ #else
+-#define PHYDM_DBG(dm, comp, fmt, args...)
+-#define PHYDM_DBG_F(dm, comp, fmt, args...)
++#define PHYDM_DBG(dm, comp, fmt, args...)	do {} while (0)
++#define PHYDM_DBG_F(dm, comp, fmt, args...)	do {} while (0)
+ #endif
+-#define PHYDM_PRINT_ADDR(dm, comp, title_str, ptr)
++#define PHYDM_PRINT_ADDR(dm, comp, title_str, ptr)	do {} while (0)
+ 
+ #endif
+ 

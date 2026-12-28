@@ -1,0 +1,118 @@
+#!/bin/sh
+# Build everything for the T86BA into target/t86ba:
+#   system.img     kernel, device tree and root filesystem for one flash slot
+#   ramfs.cpio.gz  the same root filesystem for a RAM boot, see fel-boot
+# Needs the patched kernel (LINUX_SRC) and, built once, the radio and DHCP parts
+# (os/radio/build user, os/busybox/build), dropbear and BusyBox.
+set -eu
+cd "$(dirname "$0")/../.."
+root=$PWD
+# Rust builds use the host's toolchain, everything else the container.
+if ! command -v arm-linux-gnueabihf-gcc > /dev/null; then
+    cargo device --locked
+    (cd projection && CARGO_TARGET_DIR=$root/target/projection \
+        cargo build --release --locked --target armv7-unknown-linux-musleabihf)
+    exec docker run --rm -v "$root:$root" -w "$root" --user "$(id -u):$(id -g)" \
+        -e JOBS="${JOBS:-8}" -e VERSION="${VERSION:-}" car-rs-kernel "$0" "$@"
+fi
+out=$root/target/t86ba
+linux=${LINUX_SRC:-$root/target/ksrc/linux-6.18.71}
+export ARCH=arm CROSS_COMPILE=${CROSS_COMPILE:-arm-linux-gnueabihf-}
+export KBUILD_BUILD_TIMESTAMP='Thu Jan  1 00:00:00 UTC 1970'
+export KBUILD_BUILD_USER=car-rs KBUILD_BUILD_HOST=local
+version=${VERSION:-$(git -c safe.directory="$root" describe --always --dirty 2>/dev/null || echo dev)}
+mkdir -p "$out"
+# Two builds in one kernel output directory corrupt each other.
+exec 9> "$out/.lock"
+flock 9
+
+kernel() {
+    cp os/board/kernel.config "$out/all.config"
+    if ! cmp -s "$out/all.config" "$out/used.config"; then
+        make -s -C "$linux" O="$out" KCONFIG_ALLCONFIG="$out/all.config" allnoconfig
+        if grep -v '^#' "$out/all.config" | grep -Fxv -f "$out/.config"; then
+            echo "Missing configuration options" >&2
+            exit 1
+        fi
+        cp "$out/all.config" "$out/used.config"
+    fi
+    make -s -C "$linux" O="$out" -j"${JOBS:-8}" zImage modules allwinner/sun8i-v831-t86ba.dtb
+}
+
+# Alpine's static BusyBox. The DHCP server comes from os/busybox/build.
+busybox() {
+    apk=$out/busybox.apk
+    if [ ! -f "$apk" ]; then
+        curl -fsSL -o "$apk.part" https://dl-cdn.alpinelinux.org/alpine/v3.24/main/armv7/busybox-static-1.37.0-r35.apk
+        mv "$apk.part" "$apk"
+    fi
+    echo "4dc8069fbd4319961050416405ff6a549b5bd24680dfa036fa5c97a15f645ee6  $apk" | sha256sum -c - > /dev/null
+    tar -xOzf "$apk" bin/busybox.static > "$out/busybox"
+    chmod 755 "$out/busybox"
+}
+
+# The module has to match the kernel configuration it was built against.
+radio() {
+    cmp -s "$out/.config" target/radio/kernel.config && return
+    KDIR=$linux KOUT=$out ./os/radio/build wifi
+    cp "$out/.config" target/radio/kernel.config
+}
+
+rootfs() {
+    stage=$out/root
+    rm -rf "${stage:?}"
+    mkdir -p "$stage"
+    cp -a os/rootfs/. "$stage/"
+    for d in bin sbin usr/bin lib/modules dev proc sys run tmp data; do mkdir -p "$stage/$d"; done
+    mkdir -m 0700 "$stage/root"
+    echo "$version" > "$stage/usr/lib/car/version"
+    [ -f target/regs ] || arm-linux-gnueabihf-gcc -Os -static -s -o target/regs os/tools/regs.c
+    install -m 755 "$out/busybox" target/dropbear target/regs "$stage/bin/"
+    install -m 755 target/armv7-unknown-linux-musleabihf/release/car-rs "$stage/bin/"
+    install -m 755 target/radio/out/wpa_supplicant target/radio/out/wpa_cli "$stage/bin/"
+    install -m 755 target/busybox/udhcpd "$stage/bin/"
+    install -m 755 target/projection/armv7-unknown-linux-musleabihf/release/car-projection "$stage/usr/bin/"
+    install -m 644 target/radio/out/8733bs.ko "$stage/lib/modules/"
+    # Realtek's Bluetooth firmware from the display's own flash, see os/extract.py
+    mkdir -p "$stage/lib/firmware/rtl_bt"
+    install -m 644 target/board/factory/bt_fw.bin "$stage/lib/firmware/rtl_bt/rtl8723fs_fw.bin"
+    install -m 644 target/board/factory/bt_config.bin "$stage/lib/firmware/rtl_bt/rtl8723fs_config.bin"
+    ln -s dropbear "$stage/bin/dropbearkey"
+    for a in $(qemu-arm-static "$out/busybox" --list); do
+        [ -e "$stage/bin/$a" ] || ln -s busybox "$stage/bin/$a"
+    done
+    # The public key that may log in. The host key stays off the image.
+    install -m 600 target/secrets/authorized_keys "$stage/etc/car-ssh/authorized_keys"
+    chmod 700 "$stage/etc/car-ssh"
+    chmod 755 "$stage/init"
+}
+
+kernel
+radio
+busybox
+./os/loader/build >/dev/null
+rootfs
+dtb=$out/arch/arm/boot/dts/allwinner/sun8i-v831-t86ba.dtb
+
+rm -f "$out/rootfs.squashfs"
+mksquashfs "$out/root" "$out/rootfs.squashfs" -comp xz -Xbcj arm -b 128K -all-root -noappend \
+    -mkfs-time 0 -all-time 0 -quiet -no-progress
+cp "$dtb" "$out/flash.dtb"
+fdtput -t s "$out/flash.dtb" /chosen bootargs \
+    "root=/dev/mtdblock@ rootfstype=squashfs ro init=/init car.slot=@ watchdog.open_timeout=30 quiet"
+python3 -I os/board/image "$out/system.img" "$version" \
+    "$out/arch/arm/boot/zImage" "$out/flash.dtb" "$out/rootfs.squashfs"
+
+# FEL boots from RAM. The device tree carries the initramfs location.
+initrd=0x43000000
+cp target/loader/stub.bin "$out/stub.bin"
+printf 'file /etc/car-ssh/host_ed25519 %s 0600 0 0\n' "$root/target/secrets/host_ed25519" > "$out/dev.list"
+(cd "$out" && "$linux/usr/gen_initramfs.sh" -o ramfs.cpio -u squash -g squash root dev.list)
+gzip -n -6 -c "$out/ramfs.cpio" > "$out/ramfs.cpio.gz"
+cp "$dtb" "$out/fel.dtb"
+fdtput -d "$out/fel.dtb" /soc/spi@5010000/flash@0/partitions/partition@0 read-only
+fdtput -t x "$out/fel.dtb" /chosen linux,initrd-start $initrd
+fdtput -t x "$out/fel.dtb" /chosen linux,initrd-end \
+    "$(printf '0x%x' $((initrd + $(wc -c < "$out/ramfs.cpio.gz"))))"
+fdtput -t s "$out/fel.dtb" /chosen bootargs \
+    "${BOOTARGS:-earlycon=ram,mmio32,0x47ff0000 keep_bootcon watchdog.open_timeout=30 loglevel=8}"

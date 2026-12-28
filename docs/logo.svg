@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="car.rs">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#10253b"/><stop offset=".62" stop-color="#35687a"/><stop offset="1" stop-color="#35687a"/></linearGradient>
+    <linearGradient id="sun" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffe3ab"/><stop offset="1" stop-color="#ffb27d"/></linearGradient>
+    <linearGradient id="road" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3d5060"/><stop offset="1" stop-color="#25333f"/></linearGradient>
+    <clipPath id="frame"><rect width="512" height="512" rx="116"/></clipPath>
+  </defs>
+  <g clip-path="url(#frame)">
+    <rect width="512" height="512" fill="url(#sky)"/>
+    <circle cx="270" cy="172" r="88" fill="url(#sun)"/>
+    <path fill="#0a1724" d="M-40 402 168 130 260 270 344 176 552 402V552H-40z"/>
+    <path fill="url(#road)" d="M253 330h14L406 512H114z"/>
+    <g fill="#ffce84"><path d="M258 346h4l2.500 20h-9z"/><path d="M254.500 382h11l4.500 32h-20z"/><path d="M248 434h24l10 78h-44z"/></g>
+    <path fill="none" stroke="#7be6cf" stroke-width="34" stroke-linecap="round" stroke-linejoin="round" d="M-40 402 168 130 260 270 344 176 552 402"/>
+  </g>
+</svg>

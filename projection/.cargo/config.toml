@@ -1,0 +1,3 @@
+# The linker for the ARM target comes from the configuration one level up.
+[build]
+target-dir = "../target/projection"

@@ -1,0 +1,22 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: car-rs <car-rs@localhost>
+Date: Mon, 28 Dec 2026 21:26:01 +0100
+Subject: [PATCH 09/19] clk: sunxi-ng: allow the H6 R_CCU on 32-bit sun8i
+
+---
+ drivers/clk/sunxi-ng/Kconfig | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/clk/sunxi-ng/Kconfig b/drivers/clk/sunxi-ng/Kconfig
+index 32c3d2c..17fe6a3 100644
+--- a/drivers/clk/sunxi-ng/Kconfig
++++ b/drivers/clk/sunxi-ng/Kconfig
+@@ -50,7 +50,7 @@ config SUN50I_H616_CCU
+ config SUN50I_H6_R_CCU
+ 	tristate "Support for the Allwinner H6 and H616 PRCM CCU"
+ 	default ARCH_SUNXI
+-	depends on ARM64 || COMPILE_TEST
++	depends on MACH_SUN8I || ARM64 || COMPILE_TEST
+ 
+ config SUN55I_A523_CCU
+ 	tristate "Support for the Allwinner A523/T527 CCU"

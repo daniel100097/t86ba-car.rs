@@ -1,0 +1,37 @@
+#!/usr/bin/env python3
+"""Stage a WPA2 personal profile over pinned USB SSH without logging secrets."""
+from getpass import getpass
+import hashlib
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+if len(sys.argv) not in (2, 3) or (len(sys.argv) == 3 and sys.argv[2] != "--save"):
+    raise SystemExit("usage: deploy/ssh/wifi SSID [--save]")
+ssid = sys.argv[1].encode()
+if not 1 <= len(ssid) <= 32:
+    raise SystemExit("SSID must have 1 to 32 bytes")
+password = getpass("WPA2 passphrase: ").encode()
+if not 8 <= len(password) <= 63:
+    raise SystemExit("Expected 8 to 63 passphrase bytes")
+psk = hashlib.pbkdf2_hmac("sha1", password, ssid, 4096, 32)
+profile = f"network={{\n ssid={ssid.hex()}\n psk={psk.hex()}\n key_mgmt=WPA-PSK\n}}\n"
+here = Path(__file__).resolve().parent
+script = (here.parent / "wifi.sh").read_text()
+# Script and profile travel in the encrypted stdin stream, never in argv.
+mode = "save" if len(sys.argv) == 3 else "join"
+program = f"""set -eu
+umask 077
+if ! mkdir /tmp/car-net 2>/dev/null; then
+    [ ! -L /tmp/car-net ] && [ -O /tmp/car-net ] && [ -d /tmp/car-net ] || exit 1
+    chmod 700 /tmp/car-net
+fi
+rm -f /tmp/car-net/request
+cat > /tmp/car-net/request <<'PROFILE'
+{profile}PROFILE
+set -- {mode}
+{script}
+"""
+os.environ.pop("CAR_RS_IP", None)
+subprocess.run([here / "connect", "sh -s"], input=program.encode(), check=True)

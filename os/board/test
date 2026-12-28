@@ -1,0 +1,77 @@
+#!/bin/sh
+# Boot the exact root filesystem from system.img in QEMU before it goes to a
+# display. RAM stands in for the settings partition. Checks that every program
+# can be read and starts, that settings survive and that SSH has its host key.
+# Run it after os/board/build.
+set -eu
+cd "$(dirname "$0")/../.."
+root=$PWD
+out=$root/target/board-test
+linux=${LINUX_SRC:-$root/target/ksrc/linux-6.18.71}
+export ARCH=arm CROSS_COMPILE=${CROSS_COMPILE:-arm-linux-gnueabihf-}
+export KBUILD_BUILD_USER=car-rs KBUILD_BUILD_HOST=local
+if ! command -v arm-linux-gnueabihf-gcc > /dev/null; then
+    exec docker run --rm -v "$root:$root" -w "$root" --user "$(id -u):$(id -g)" \
+        -e JOBS="${JOBS:-8}" car-rs-kernel "$0"
+fi
+mkdir -p "$out"
+exec 9> "$out/.lock"
+flock 9
+
+# The display's own configuration plus emulated storage
+cat os/board/kernel.config - > "$out/all.config" <<'EOF'
+CONFIG_ARCH_VIRT=y
+CONFIG_SERIAL_AMBA_PL011=y
+CONFIG_SERIAL_AMBA_PL011_CONSOLE=y
+CONFIG_ARM_PSCI=y
+CONFIG_POWER_RESET=y
+CONFIG_POWER_RESET_SYSCON=y
+CONFIG_POWER_RESET_SYSCON_POWEROFF=y
+CONFIG_VIRTIO_MENU=y
+CONFIG_VIRTIO_MMIO=y
+CONFIG_VIRTIO_INPUT=y
+CONFIG_DRM_VIRTIO_GPU=y
+CONFIG_DRM_VIRTIO_GPU_KMS=y
+CONFIG_BLK_DEV=y
+CONFIG_VIRTIO_BLK=y
+CONFIG_MTD_MTDRAM=y
+CONFIG_MTDRAM_TOTAL_SIZE=1024
+CONFIG_MTDRAM_ERASE_SIZE=64
+EOF
+if ! cmp -s "$out/all.config" "$out/used.config"; then
+    make -s -C "$linux" O="$out" KCONFIG_ALLCONFIG="$out/all.config" allnoconfig
+    cp "$out/all.config" "$out/used.config"
+fi
+make -s -C "$linux" O="$out" -j"${JOBS:-8}" zImage
+
+# init runs this from a second disk instead of the UI loop
+rm -rf "$out/probe"
+mkdir "$out/probe"
+cat > "$out/probe/run" <<'EOF'
+#!/bin/sh
+bad=0
+for f in /bin/* /usr/bin/* /lib/modules/* /lib/firmware/*/*; do cat "$f" > /dev/null || { echo "UNREADABLE $f"; bad=1; }; done
+car-rs --frame | wc -c | grep -qx 2457600 || { echo "UI does not render"; bad=1; }
+wpa_supplicant -v | grep -q wpa_supplicant || { echo "wpa_supplicant does not run"; bad=1; }
+pidof dropbear > /dev/null || { echo "SSH is not running"; bad=1; }
+grep -q ' /etc overlay ' /proc/mounts || { echo "No settings overlay"; bad=1; }
+echo ok > /etc/probe && [ "$(cat /data/etc/probe)" = ok ] || { echo "Settings are not stored"; bad=1; }
+car-projection 2>&1 | grep -q car-projection || { echo "Android Auto does not run"; bad=1; }
+grep -q '^key = [a-z0-9]\{16\}$' /etc/car-projection.conf || { echo "No projection key"; bad=1; }
+udhcpd /missing; [ $? -lt 126 ] || { echo "No DHCP server"; bad=1; }
+[ -c /dev/ptmx ] || { echo "No terminals"; bad=1; }
+[ $bad = 0 ] && echo "SYSTEM OK"
+poweroff -f
+EOF
+chmod +x "$out/probe/run"
+mksquashfs "$out/probe" "$out/probe.squashfs" -comp xz -noappend -quiet -no-progress -all-root > /dev/null
+tail -c +$((0x300000 + 1)) "$root/target/t86ba/system.img" > "$out/rootfs.squashfs"
+truncate -s %512 "$out/rootfs.squashfs"
+timeout 60 qemu-system-arm -machine virt -cpu cortex-a7 -m 128 -nodefaults -display none \
+    -serial stdio -monitor none -no-reboot -kernel "$out/arch/arm/boot/zImage" \
+    -drive file="$out/probe.squashfs",format=raw,if=none,id=p,readonly=on -device virtio-blk-device,drive=p \
+    -drive file="$out/rootfs.squashfs",format=raw,if=none,id=r,readonly=on -device virtio-blk-device,drive=r \
+    -append "console=ttyAMA0 root=/dev/vda rootfstype=squashfs ro init=/init car.slot=a car.test panic=-1 quiet" \
+    > "$out/boot.log" 2>&1 || :
+grep "SYSTEM OK" "$out/boot.log" || { tail -40 "$out/boot.log"; exit 1; }
+python3 -I os/board/test-ui

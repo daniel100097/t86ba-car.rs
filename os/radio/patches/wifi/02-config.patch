@@ -1,0 +1,228 @@
+Configuration for the car display (RTL8733BS on SDIO, mains powered).
+
+Concurrent STA + AP, no power saving, no P2P, MP, MBO, proc, private ioctls,
+DFS master, TX power limit tables (stock has them off too) or files read from
+the root file system. The release build logs only the banner, warnings and
+errors. ccflags-y replaces EXTRA_CFLAGS (v6.15). --gc-sections removes code and
+tables nothing refers to. No firmware for chip cut C.
+
+diff --git a/Makefile b/Makefile
+index c832684..389fa5a 100644
+--- a/Makefile
++++ b/Makefile
+@@ -1,5 +1,5 @@
+ EXTRA_CFLAGS += $(USER_EXTRA_CFLAGS)
+-EXTRA_CFLAGS += -O1
++EXTRA_CFLAGS += -Os
+ #EXTRA_CFLAGS += -O3
+ #EXTRA_CFLAGS += -Wall
+ #EXTRA_CFLAGS += -Wextra
+@@ -71,22 +71,22 @@ CONFIG_GSPI_HCI = n
+ ########################## Features ###########################
+ CONFIG_AP_MODE = y
+ CONFIG_ECSA = y
+-CONFIG_P2P = y
+-CONFIG_MP_INCLUDED = y
+-CONFIG_POWER_SAVING = y
++CONFIG_P2P = n
++CONFIG_MP_INCLUDED = n
++CONFIG_POWER_SAVING = n
+ CONFIG_IPS_MODE = default
+ CONFIG_LPS_MODE = default
+ CONFIG_USB_AUTOSUSPEND = n
+ CONFIG_HW_PWRP_DETECTION = n
+ CONFIG_BT_COEXIST = y
+ CONFIG_WAPI_SUPPORT = n
+-CONFIG_EFUSE_CONFIG_FILE = y
++CONFIG_EFUSE_CONFIG_FILE = n
+ CONFIG_EXT_CLK = n
+ CONFIG_TRAFFIC_PROTECT = n
+-CONFIG_LOAD_PHY_PARA_FROM_FILE = y
++CONFIG_LOAD_PHY_PARA_FROM_FILE = n
+ CONFIG_TXPWR_BY_RATE = y
+ CONFIG_TXPWR_BY_RATE_EN = y
+-CONFIG_TXPWR_LIMIT = y
++CONFIG_TXPWR_LIMIT = n
+ CONFIG_TXPWR_LIMIT_EN = n
+ 
+ ####################### RTW regulatory DB selection  ######################
+@@ -122,7 +122,7 @@ CONFIG_RTW_EDCCA_MODE_SEL = NORMAL
+ CONFIG_SIGNAL_SCALE_MAPPING = n
+ CONFIG_80211W = y
+ CONFIG_REDUCE_TX_CPU_LOADING = n
+-CONFIG_BR_EXT = y
++CONFIG_BR_EXT = n
+ CONFIG_TDLS = n
+ CONFIG_WIFI_MONITOR = n
+ CONFIG_MCC_MODE = n
+@@ -136,7 +136,7 @@ CONFIG_ICMP_VOQ = n
+ CONFIG_IP_R_MONITOR = n #arp VOQ and high rate
+ # user priority mapping rule : tos, dscp
+ CONFIG_RTW_UP_MAPPING_RULE = tos
+-CONFIG_RTW_MBO = y
++CONFIG_RTW_MBO = n
+ CONFIG_WAKE_ON_BT = n
+ CONFIG_HIGH_PRIORITY_CMD_THREAD = n
+ CONFIG_RTW_DISABLE_HW_PDN = n
+@@ -149,13 +149,13 @@ EXTRA_CFLAGS += -DCONFIG_RTW_ANDROID=$(CONFIG_RTW_ANDROID)
+ endif
+ 
+ ########################## Debug ###########################
+-CONFIG_RTW_DEBUG = y
++CONFIG_RTW_DEBUG = n
+ # default log level is _DRV_INFO_ = 4,
+ # please refer to "How_to_set_driver_debug_log_level.doc" to set the available level.
+ CONFIG_RTW_LOG_LEVEL = 4
+ 
+ # enable /proc/net/rtlxxxx/ debug interfaces
+-CONFIG_PROC_DEBUG = y
++CONFIG_PROC_DEBUG = n
+ 
+ ######################## Wake On Lan ##########################
+ CONFIG_WOWLAN = n
+@@ -197,7 +197,8 @@ CONFIG_SECURE_DMA = n
+ CONFIG_SECURE_DMA_MEM_ADDR = 0
+ CONFIG_SECURE_DMA_MEM_SIZE = 3686400
+ ###################### Platform Related #######################
+-CONFIG_PLATFORM_I386_PC = y
++CONFIG_PLATFORM_I386_PC = n
++CONFIG_PLATFORM_CAR_RS = y
+ CONFIG_PLATFORM_ANDROID_X86 = n
+ CONFIG_PLATFORM_ANDROID_INTEL_X86 = n
+ CONFIG_PLATFORM_JB_X86 = n
+@@ -1477,6 +1478,12 @@ ifeq ($(CONFIG_RTW_DISABLE_HW_PDN), y)
+ EXTRA_CFLAGS += -DCONFIG_RTW_DISABLE_HW_PDN
+ endif
+ 
++ifeq ($(CONFIG_PLATFORM_CAR_RS), y)
++EXTRA_CFLAGS += -DCONFIG_LITTLE_ENDIAN -DCONFIG_CONCURRENT_MODE
++EXTRA_CFLAGS += -DCONFIG_IOCTL_CFG80211 -DRTW_USE_CFG80211_STA_EVENT
++EXTRA_CFLAGS += -DCONFIG_RTW_NO_DFS_MASTER -DCONFIG_RTW_NO_PRIV_IOCTL
++endif
++
+ ifeq ($(CONFIG_PLATFORM_I386_PC), y)
+ EXTRA_CFLAGS += -DCONFIG_LITTLE_ENDIAN -DCONFIG_USB_INBAND
+ EXTRA_CFLAGS += -DCONFIG_IOCTL_CFG80211 -DRTW_USE_CFG80211_STA_EVENT
+@@ -2725,20 +2732,9 @@ clean:
+ endif
+ 
+ 
+-############ ANDROID COMMON KERNEL ############
+-# Convert to absolute path
+-ifneq ($(srctree),)
+-_EXTRA_CFLAGS :=
+-_INC_CFLAGS :=
+-$(foreach flag,$(EXTRA_CFLAGS),\
+- $(if $(shell echo $(flag) | grep "\-I"),\
+-  $(eval _INC_CFLAGS += $(flag)),\
+-  $(eval _EXTRA_CFLAGS += $(flag))\
+- )\
+-)
+-_INC_CFLAGS := \
+-$(foreach flag,$(subst -I,,$(_INC_CFLAGS)),\
+- $(shell if test -d $(srctree)/$(flag); then echo -I$$(cd $(srctree)/$(flag) && pwd); else echo -I$(flag); fi)\
+-)
+-EXTRA_CFLAGS := $(_EXTRA_CFLAGS) $(_INC_CFLAGS)
+-endif
++# EXTRA_CFLAGS is ignored since v6.15. The vendor code has no prototypes for
++# many of its own global functions, other warnings stay enabled.
++ccflags-y += $(EXTRA_CFLAGS) -Wno-missing-prototypes -Wno-missing-declarations
++# Drop functions and tables nothing refers to
++ccflags-y += -ffunction-sections -fdata-sections
++LDFLAGS_$(MODULE_NAME).o := --gc-sections -e init_module -u cleanup_module -T $(src)/gc.lds
+diff --git a/gc.lds b/gc.lds
+new file mode 100644
+index 0000000..cd2bb03
+--- /dev/null
++++ b/gc.lds
+@@ -0,0 +1,29 @@
++/* Partial link of the module with --gc-sections, see Makefile */
++SECTIONS {
++	/DISCARD/ : { *(.discard .discard.*) *(.export_symbol) *(.comment) }
++
++	/* Tables the kernel finds by section name */
++	.modinfo		0 : { KEEP(*(.modinfo)) }
++	__param			0 : { KEEP(*(__param)) }
++	__bug_table		0 : { KEEP(*(__bug_table)) }
++	__ex_table		0 : { KEEP(*(__ex_table)) }
++	__jump_table		0 : { KEEP(*(__jump_table)) }
++	.alt.smp.init		0 : { KEEP(*(.alt.smp.init)) }
++	.pv_table		0 : { KEEP(*(.pv_table)) }
++	.fixup			0 : { *(.fixup) }
++
++	.init.text		0 : { *(.init.text) }
++	.exit.text		0 : { *(.exit.text) }
++	.init.data		0 : { *(.init.data) }
++	.exit.data		0 : { *(.exit.data) }
++	.text			0 : { *(.text .text.*) }
++	.ARM.extab.init.text	0 : { *(.ARM.extab.init.text) }
++	.ARM.exidx.init.text	0 : { *(.ARM.exidx.init.text) }
++	.ARM.extab.exit.text	0 : { *(.ARM.extab.exit.text) }
++	.ARM.exidx.exit.text	0 : { *(.ARM.exidx.exit.text) }
++	.ARM.extab		0 : { *(.ARM.extab .ARM.extab.*) }
++	.ARM.exidx		0 : { *(.ARM.exidx .ARM.exidx.*) }
++	.rodata			0 : { *(.rodata .rodata.[0-9a-zA-Z_]*) }
++	.data			0 : { *(.data .data.*) }
++	.bss			0 : { *(.bss .bss.*) *(COMMON) }
++}
+diff --git a/include/autoconf.h b/include/autoconf.h
+index 00cd4f5..238b2cf 100644
+--- a/include/autoconf.h
++++ b/include/autoconf.h
+@@ -255,7 +255,7 @@
+ #define CONFIG_HW_ANTENNA_DIVERSITY
+ #endif /* CONFIG_ANTENNA_DIVERSITY */
+ 
+-#define CONFIG_CCV_FW
++/*#define CONFIG_CCV_FW*/ /* C cut (CUTVersion 2) only, 127 kB */
+ 
+ /*
+  * Debug Related Config
+diff --git a/include/drv_conf.h b/include/drv_conf.h
+index 6a93145..cd2ddc4 100644
+--- a/include/drv_conf.h
++++ b/include/drv_conf.h
+@@ -462,7 +462,8 @@
+ 	#if !defined(CONFIG_DFS_SLAVE_WITH_RADAR_DETECT)
+ 	#define CONFIG_DFS_SLAVE_WITH_RADAR_DETECT 0
+ 	#endif
+-	#if !defined(CONFIG_DFS_MASTER) || CONFIG_DFS_SLAVE_WITH_RADAR_DETECT
++	#if CONFIG_DFS_SLAVE_WITH_RADAR_DETECT || \
++		(!defined(CONFIG_DFS_MASTER) && !defined(CONFIG_RTW_NO_DFS_MASTER))
+ 	#define CONFIG_DFS_MASTER
+ 	#endif
+ 	#if defined(CONFIG_DFS_MASTER) && !defined(CONFIG_RTW_DFS_REGION_DOMAIN)
+diff --git a/include/rtw_debug.h b/include/rtw_debug.h
+index 98853ea..4422b61 100644
+--- a/include/rtw_debug.h
++++ b/include/rtw_debug.h
+@@ -240,6 +240,20 @@ extern uint rtw_drv_log_level;
+ #define RTW_DBG_EXPR(EXPR) do { if (_DRV_DEBUG_ <= rtw_drv_log_level) EXPR; } while (0)
+ 
+ #endif /* defined(_dbgdump) */
++#else /* !CONFIG_RTW_DEBUG */
++/* Release build: keep the banner, warnings and errors, drop everything else. */
++#undef RTW_PRINT
++#define RTW_PRINT(fmt, arg...)	printk(KERN_INFO DRIVER_PREFIX fmt, ##arg)
++#undef RTW_ERR
++#define RTW_ERR(fmt, arg...)	printk(KERN_ERR DRIVER_PREFIX "ERROR " fmt, ##arg)
++#undef RTW_WARN
++#define RTW_WARN(fmt, arg...)	printk(KERN_WARNING DRIVER_PREFIX "WARN " fmt, ##arg)
++#undef _RTW_PRINT
++#define _RTW_PRINT(fmt, arg...)	printk(KERN_CONT fmt, ##arg)
++#undef _RTW_ERR
++#define _RTW_ERR(fmt, arg...)	printk(KERN_CONT fmt, ##arg)
++#undef _RTW_WARN
++#define _RTW_WARN(fmt, arg...)	printk(KERN_CONT fmt, ##arg)
+ #endif /* CONFIG_RTW_DEBUG */
+ 
+ 
+@@ -279,7 +293,7 @@ extern uint rtw_drv_log_level;
+ #ifdef CONFIG_DBG_COUNTER
+ 	#define DBG_COUNTER(counter) counter++
+ #else
+-	#define DBG_COUNTER(counter)
++	#define DBG_COUNTER(counter)	do {} while (0)
+ #endif
+ 
+ void dump_drv_version(void *sel);

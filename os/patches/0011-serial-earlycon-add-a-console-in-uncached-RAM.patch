@@ -1,0 +1,89 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: car-rs <car-rs@localhost>
+Date: Mon, 28 Dec 2026 21:26:01 +0100
+Subject: [PATCH 11/19] serial: earlycon: add a console in uncached RAM
+
+---
+ drivers/tty/serial/Kconfig        |  9 +++++++
+ drivers/tty/serial/Makefile       |  1 +
+ drivers/tty/serial/earlycon-ram.c | 39 +++++++++++++++++++++++++++++++
+ 3 files changed, 49 insertions(+)
+ create mode 100644 drivers/tty/serial/earlycon-ram.c
+
+diff --git a/drivers/tty/serial/Kconfig b/drivers/tty/serial/Kconfig
+index b75c7b9..a95f7e9 100644
+--- a/drivers/tty/serial/Kconfig
++++ b/drivers/tty/serial/Kconfig
+@@ -73,6 +73,15 @@ config SERIAL_AMBA_PL011_CONSOLE
+ 	  your boot loader (lilo or loadlin) about how to pass options to the
+ 	  kernel at boot time.)
+ 
++config SERIAL_EARLYCON_RAM
++	bool "Early console in a page of RAM"
++	select SERIAL_CORE
++	select SERIAL_CORE_CONSOLE
++	select SERIAL_EARLYCON
++	help
++	  Write early messages to an uncached page that can be read back after
++	  a reset. Enable with earlycon=ram,mmio32,<page address>.
++
+ config SERIAL_EARLYCON_SEMIHOST
+ 	bool "Early console using Arm compatible semihosting"
+ 	depends on ARM64 || ARM || RISCV
+diff --git a/drivers/tty/serial/Makefile b/drivers/tty/serial/Makefile
+index a2ccbc5..49de503 100644
+--- a/drivers/tty/serial/Makefile
++++ b/drivers/tty/serial/Makefile
+@@ -6,6 +6,7 @@
+ obj-$(CONFIG_SERIAL_CORE) += serial_base.o
+ serial_base-y := serial_core.o serial_base_bus.o serial_ctrl.o serial_port.o
+ 
++obj-$(CONFIG_SERIAL_EARLYCON_RAM) += earlycon-ram.o
+ obj-$(CONFIG_SERIAL_EARLYCON) += earlycon.o
+ obj-$(CONFIG_SERIAL_EARLYCON_SEMIHOST) += earlycon-semihost.o
+ obj-$(CONFIG_SERIAL_EARLYCON_RISCV_SBI) += earlycon-riscv-sbi.o
+diff --git a/drivers/tty/serial/earlycon-ram.c b/drivers/tty/serial/earlycon-ram.c
+new file mode 100644
+index 0000000..9d66ee0
+--- /dev/null
++++ b/drivers/tty/serial/earlycon-ram.c
+@@ -0,0 +1,39 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Early console in one page of uncached RAM.
++ *
++ * For boards without a serial port whose RAM survives a reset. Boot with
++ * earlycon=ram,mmio32,<page address> and read the page back from the boot ROM
++ * loader. The first word counts the bytes written, the rest is a ring.
++ */
++
++#include <linux/console.h>
++#include <linux/init.h>
++#include <linux/io.h>
++#include <linux/mm.h>
++#include <linux/serial_core.h>
++
++#define RING_START	4
++#define RING_SIZE	(PAGE_SIZE - RING_START)
++
++static void ram_early_write(struct console *con, const char *s, unsigned int n)
++{
++	struct earlycon_device *dev = con->data;
++	void __iomem *base = dev->port.membase;
++	u32 pos = readl(base);
++
++	while (n--)
++		writeb(*s++, base + RING_START + pos++ % RING_SIZE);
++	writel(pos, base);
++}
++
++static int __init ram_early_setup(struct earlycon_device *dev, const char *opt)
++{
++	if (!dev->port.membase || offset_in_page(dev->port.mapbase))
++		return -ENODEV;
++
++	memset_io(dev->port.membase, 0, PAGE_SIZE);
++	dev->con->write = ram_early_write;
++	return 0;
++}
++EARLYCON_DECLARE(ram, ram_early_setup);

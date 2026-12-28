@@ -1,0 +1,19 @@
+#!/bin/sh
+# Build the flash loader and the FEL stub into target/loader.
+set -eu
+cd "$(dirname "$0")"
+out=../../target/loader
+x=${CROSS_COMPILE:-arm-linux-gnueabihf-}
+mkdir -p "$out"
+cflags="-Os -Wall -Wextra -Werror -ffreestanding -fno-pic -fno-stack-protector -nostdlib -marm -mcpu=cortex-a7 -mgeneral-regs-only -mno-unaligned-access"
+link() { # OUTPUT BASE OBJECTS...
+    o=$1 base=$2; shift 2
+    ${x}ld -T link.ld --defsym=BASE="$base" -o "$out/$o.elf" "$@"
+    ${x}objcopy -O binary "$out/$o.elf" "$out/$o.bin"
+}
+${x}gcc $cflags -c -o "$out/loader.o" loader.c
+${x}gcc $cflags -c -o "$out/start.o" start.S
+link loader 0x40008000 "$out/start.o" "$out/loader.o"
+${x}gcc $cflags -DKERNEL=0x41000000 -DDTB=0x42800000 -c -o "$out/stub-start.o" start.S
+link stub 0x40f00000 "$out/stub-start.o"
+wc -c "$out/loader.bin" "$out/stub.bin"

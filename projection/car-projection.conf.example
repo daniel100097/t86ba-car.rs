@@ -1,0 +1,32 @@
+# /etc/car-projection.conf, mode 600. Only ssid and key are required.
+
+# The access point the phone joins, WPA2. The key must match wpa_supplicant's.
+ssid = car
+key = change this key
+interface = wlan1
+#port = 5288
+
+# Head unit certificate and RSA key as PEM, mode 600. See README.md.
+#identity = /etc/car-projection.pem
+
+# Name in the phone's Bluetooth settings.
+#name = car.rs
+
+# 800x480 or 1280x720, 30 or 60. Of 1280x720 the phone draws only a part of the
+# panel's size, so that every pixel arrives unscaled.
+#resolution = 1280x720
+#fps = 60
+#dpi = 160
+
+# ALSA cards by name, optionally with a device number, or none. Sound plays on
+# all of them, the launcher sets the level of each.
+#speaker = ES8388 + V831 Audio Codec
+#microphone = none
+
+# Lifts the phone's restrictions for drivers. Only set this if it is true.
+#parked = no
+#night = no
+#right_hand_drive = no
+
+# Also accept phones on a USB host port.
+#usb = no

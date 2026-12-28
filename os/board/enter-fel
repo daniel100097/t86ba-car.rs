@@ -1,0 +1,12 @@
+#!/bin/sh
+# Restart the display into FEL over SSH. Works from the stock system and ours.
+# "enter-fel stock" clears the flag instead, so the next boot comes from flash.
+set -eu
+cd "$(dirname "$0")/../.."
+flag=0x5aa5a55a
+[ "${1:-}" != stock ] || flag=0
+./deploy/ssh/connect "set -e
+    cat > /tmp/regs.new; chmod 755 /tmp/regs.new; mv /tmp/regs.new /tmp/regs; sync
+    /tmp/regs 0x07000108 = $flag
+    { sleep 1; /tmp/regs 0x030090b4 = 1; /tmp/regs 0x030090b8 = 0x11; /tmp/regs 0x030090b0 = 0x14af; } >/dev/null 2>&1 &
+" < target/regs

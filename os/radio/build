@@ -1,0 +1,129 @@
+#!/bin/sh
+# Build the radio parts of the car OS: ./build [wifi] [user], default all.
+# KDIR: patched kernel source. KOUT: its O= directory, with the kernel built.
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/../.." && pwd)
+work=$root/target/radio
+if ! command -v arm-linux-gnueabihf-gcc >/dev/null; then
+    exec docker run --rm -v "$root:$root" -w "$root" --user "$(id -u):$(id -g)" \
+        -e KDIR="${KDIR:-}" -e KOUT="${KOUT:-}" -e JOBS="${JOBS:-}" \
+        car-rs-kernel "$here/build" "$@"
+fi
+cross=arm-linux-gnueabihf-
+jobs=${JOBS:-6}
+[ -n "$jobs" ] || jobs=6
+export SOURCE_DATE_EPOCH=0 KBUILD_BUILD_TIMESTAMP='Thu Jan  1 00:00:00 UTC 1970'
+export KBUILD_BUILD_USER=car-rs KBUILD_BUILD_HOST=local
+mkdir -p "$work/dl" "$work/build" "$work/out"
+exec 9> "$work/build.lock"
+flock 9 # another run may be using the same directories
+
+# unpack NAME URL SHA256: fetch once, verify always, extract to build/NAME, patch
+unpack() {
+    tar=$work/dl/$1.tar.gz
+    if [ ! -f "$tar" ]; then
+        curl --fail --silent --show-error --location --retry 2 -o "$tar.part" "$2"
+        mv "$tar.part" "$tar"
+    fi
+    echo "$3  $tar" | sha256sum -c -
+    rm -rf "${work:?}/build/$1"
+    mkdir "$work/build/$1"
+    tar -xzf "$tar" -C "$work/build/$1" --strip-components=1
+    for p in "$here/patches/$1"/*.patch; do
+        [ ! -f "$p" ] || patch -s -p1 --no-backup-if-mismatch -d "$work/build/$1" < "$p"
+    done
+}
+
+wifi() {
+    : "${KDIR:?set KDIR to the kernel source}" "${KOUT:?set KOUT to the kernel O= directory}"
+    [ -f "$KOUT/Module.symvers" ] || { echo "Build the kernel in $KOUT first" >&2; exit 1; }
+    commit=57247f5fc8512b6a9af3dca1d8f0e6a58bd10ba3
+    unpack wifi "https://codeload.github.com/libc0607/rtl8733bs-20250521/tar.gz/$commit" \
+        3efeab684b73739bc21b90e3147d52a118cf1c89f44f5ec142218c987af4ed82
+    rm -rf "$work/build/wifi-debug"
+    cp -r "$work/build/wifi" "$work/build/wifi-debug"
+    module wifi-debug 8733bs-debug.ko CONFIG_RTW_DEBUG=y &
+    debug=$!
+    module wifi 8733bs.ko
+    wait $debug
+}
+
+# module DIR NAME [make options]: build one variant, any warning is an error
+module() {
+    dir=$work/build/$1
+    name=$2
+    shift 2
+    make -C "$KOUT" ARCH=arm CROSS_COMPILE=$cross -j$(((jobs + 1) / 2)) M="$dir" \
+        CONFIG_RTL8733BS=m KCFLAGS=-Wall "$@" modules > "$dir.log" 2>&1 || { tail -40 "$dir.log"; exit 1; }
+    ! grep -E 'warning:|undefined' "$dir.log" || { echo "New warnings" >&2; exit 1; }
+    ${cross}strip --strip-unneeded -o "$work/out/$name" "$dir/8733bs.ko"
+    xz --check=crc32 --arm --lzma2=preset=9e -kf "$work/out/$name"
+}
+
+user() {
+    unpack musl https://musl.libc.org/releases/musl-1.2.5.tar.gz \
+        a9a118bbe84d8764da0ea0d28b3ab3fae8477fc7e4085d90102b8596fc7c75e4
+    unpack libnl https://github.com/thom311/libnl/releases/download/libnl3_11_0/libnl-3.11.0.tar.gz \
+        2a56e1edefa3e68a7c00879496736fdbf62fc94ed3232c0baba127ecfa76874d
+    unpack wolfssl https://github.com/wolfSSL/wolfssl/archive/refs/tags/v5.9.6-stable.tar.gz \
+        e22c032dd03c637f27907b56284d5f17cd3d811ec149fe25cefc6909179a56a2
+    unpack wpa https://w1.fi/releases/wpa_supplicant-2.12.tar.gz \
+        08e23937e16d0155e55cab2b51f51fbe10d80a1aa91c4e15442645059b737ef6
+    b=$work/build
+    sys=$b/sysroot
+    opt='-Os -mcpu=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=hard -ffunction-sections -fdata-sections'
+    rm -rf "$sys"
+
+    cd "$b/musl"
+    ./configure --target=arm-linux-gnueabihf --prefix="$sys" --disable-shared \
+        CROSS_COMPILE=$cross CFLAGS="$opt" > log 2>&1
+    make -j"$jobs" install >> log 2>&1 || { tail -30 log; exit 1; }
+    for d in linux asm asm-generic mtd; do
+        ln -s "/usr/arm-linux-gnueabihf/include/$d" "$sys/include/$d"
+    done
+    cc=$sys/bin/musl-gcc
+
+    cd "$b/wolfssl"
+    wolf="-DWOLFSSL_USER_SETTINGS -I$here/user -I$b/wolfssl"
+    mkdir obj
+    for f in aes arc4 asn cmac coding dh ecc error hash hmac kdf logging md4 md5 memory \
+        pwdbased random rsa sha sha256 sha512 sp_int wc_encrypt wc_port wolfmath; do
+        echo $f
+    done | xargs -P"$jobs" -I{} "$cc" $opt $wolf -c wolfcrypt/src/{}.c -o obj/{}.o
+    ${cross}ar rcs "$sys/lib/libwolfssl.a" obj/*.o
+    : > wolfssl/options.h
+
+    cd "$b/libnl"
+    ./configure --host=arm-linux-gnueabihf --prefix="$sys" --disable-shared --enable-static \
+        --disable-cli --disable-debug CC="$cc" CFLAGS="$opt" > log 2>&1
+    make -j"$jobs" install >> log 2>&1 || { tail -30 log; exit 1; }
+
+    export PKG_CONFIG_LIBDIR="$sys/lib/pkgconfig"
+    # The release build has no log output, wpa_cli still shows every event.
+    rm -rf "$b/wpa-debug"
+    cp -r "$b/wpa" "$b/wpa-debug"
+    supplicant wpa-debug wpa_supplicant wpa_supplicant-debug &
+    debug=$!
+    echo CONFIG_NO_STDOUT_DEBUG=y > "$b/wpa/extra"
+    supplicant wpa wpa_supplicant wpa_supplicant
+    supplicant wpa wpa_cli wpa_cli
+    wait $debug
+    $cc $opt -static -Wall -Wextra -s -o "$work/out/bt-test" "$here/bt-test.c"
+}
+
+# supplicant DIR TARGET OUTPUT
+supplicant() {
+    cd "$b/$1/wpa_supplicant"
+    cat "$here/user/wpa_supplicant.config" > .config
+    [ ! -f ../extra ] || cat ../extra >> .config
+    CFLAGS="$opt $wolf -Wall -Wno-format" LDFLAGS='-static -Wl,--gc-sections' \
+        make -j$(((jobs + 1) / 2)) CC="$cc" "$2" > "$2.log" 2>&1 || { tail -30 "$2.log"; exit 1; }
+    ${cross}strip -s -o "$work/out/$3" "$2"
+    xz --check=crc32 --arm --lzma2=preset=9e -kf "$work/out/$3"
+}
+
+[ $# -gt 0 ] || set -- wifi user
+for part; do $part; done
+cd "$work/out"
+ls -l

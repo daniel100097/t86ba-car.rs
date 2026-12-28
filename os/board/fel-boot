@@ -1,0 +1,57 @@
+#!/bin/sh
+# Boot target/t86ba from RAM over USB. Nothing is written to flash.
+#   fel-boot        load and start the kernel, then wait for USB SSH
+#   fel-boot log    read the kernel log that survived a reset
+set -eu
+cd "$(dirname "$0")/../.."
+out=target/t86ba
+[ ! -f deploy/local.env ] || . deploy/local.env
+fel=${CAR_RS_FEL:-xfel}
+# Runs on the computer that the display is plugged into.
+host() {
+    if [ -n "${CAR_RS_JUMP:-}" ]; then $CAR_RS_JUMP "$1"; else sh -c "$1"; fi
+}
+if [ "${1:-}" = log ]; then
+    host "set -e; cd $fel; rm -f /tmp/ramoops; ./xfel ddr >/dev/null; ./xfel read 0x47fb0000 0x41000 /tmp/ramoops >/dev/null; cat /tmp/ramoops" > "$out/ramoops.bin"
+    python3 - "$out/ramoops.bin" <<'EOF'
+import struct, sys
+d = open(sys.argv[1], "rb").read()
+early, n = d[0x40004:], struct.unpack_from("<I", d, 0x40000)[0]
+if n < 1 << 20:
+    print("== early console,", n, "bytes")
+    print((early[:n] if n <= len(early) else early[n % len(early):] + early[:n % len(early)]).decode("ascii", "replace"))
+# ramoops zones: a DBGC signature, start and size, then the ring
+for off in range(0, 0x40000, 0x10000):
+    sig, start, size = struct.unpack_from("<III", d, off)
+    if sig & 0xffffff == 0x474244 or sig == 0x43474244:
+        zone = 0x20000 if off == 0x20000 else 0x10000
+        ring = d[off + 12:off + zone]
+        if size and size <= len(ring):
+            print("== pstore zone", hex(off), size, "bytes")
+            print((ring[start:size] + ring[:start]).decode("ascii", "replace"))
+EOF
+    exit
+fi
+tar -C "$out" -czf - stub.bin fel.dtb ramfs.cpio.gz -C arch/arm/boot zImage |
+    host "mkdir -p $fel/boot; tar -C $fel/boot -xzf -"
+host "cd $fel"'
+set -e
+n=0
+until lsusb -d 1f3a:efe8 >/dev/null; do n=$((n+1)); [ $n -lt 40 ] || { echo "Display is not in FEL" >&2; exit 1; }; sleep 1; done
+./xfel ddr
+for f in "0x41000000 zImage" "0x42800000 fel.dtb" "0x43000000 ramfs.cpio.gz" "0x40f00000 stub.bin"; do
+    set -- $f
+    ./xfel write $1 boot/$2 >/dev/null
+done
+fel=$(lsusb -d 1f3a:efe8)
+./xfel exec 0x40f00000
+echo "Kernel started"
+n=0
+until timeout 1 bash -c "exec 3<>/dev/tcp/10.77.0.2/22" 2>/dev/null; do
+    n=$((n+1)); [ $n -lt 45 ] || { echo "No SSH after 45 s" >&2; exit 1; }
+    # The old FEL entry stays listed until the port changes. A new number means a reset.
+    now=$(lsusb -d 1f3a:efe8 || :)
+    if [ -n "$now" ] && [ "$now" != "$fel" ]; then echo "Reset into FEL after $n s. Try: fel-boot log" >&2; exit 1; fi
+    sleep 1
+done
+echo "SSH is up"'

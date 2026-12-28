@@ -1,0 +1,14 @@
+On one CPU spin locks are compiled out and never report as locked. The driver's
+own checks would then warn on every client that joins or leaves.
+
+--- a/include/osdep_service_linux.h
++++ b/include/osdep_service_linux.h
+@@ -315,7 +315,7 @@ __inline static void _rtw_spinunlock_bh(_lock *plock)
+ 
+ __inline static int _rtw_spin_is_locked(_lock *plock)
+ {
+-	return spin_is_locked(plock);
++	return !IS_ENABLED(CONFIG_SMP) || spin_is_locked(plock);
+ }
+ 
+ #define enter_critical_bh(plock) _rtw_spinlock_bh(plock)

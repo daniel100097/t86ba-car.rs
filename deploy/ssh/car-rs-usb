@@ -1,0 +1,3 @@
+allow-hotplug carusb0
+iface carusb0 inet static
+    address 10.77.0.1/30

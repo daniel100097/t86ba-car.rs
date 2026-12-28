@@ -1,0 +1,10 @@
+#!/bin/sh
+# The launcher runs this and waits. It owns display and touch until projection ends.
+/usr/lib/car/ap start || exit 1
+# "touch /etc/car-trace" adds the protocol messages to the log.
+[ ! -e /etc/car-trace ] || export CAR_PROJECTION_TRACE=1
+echo "== $(date)" >> /tmp/car-projection.log
+car-projection >> /tmp/car-projection.log 2>&1
+code=$?
+/usr/lib/car/ap stop
+exit $code
