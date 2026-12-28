@@ -9,6 +9,15 @@ An open system for the **T86BA car display**, a 7 inch touchscreen with an Allwi
 > [!WARNING]
 > This is for people who like to take things apart. It erases the factory system, was only ever tested on **one display**, and may leave yours without a working system. Make a flash backup first. It has no reversing camera or parking aid. Use it while parked.
 
+## Which display
+
+This was made on a **Hikity 7 inch portable CarPlay and Android Auto display**, bought as [B0CC9JVX47 on Amazon.de](https://www.amazon.de/dp/B0CC9JVX47) (no affiliate link). T86BA is the name of its board in the factory software. Such displays are sold under many names, and sellers may change the hardware behind a listing, so check yours:
+
+- With the factory system, its Bluetooth name starts with `T86B-`.
+- A [flash backup](docs/linux.md#back-up-the-flash-first) names the board `t86ba_pnd_7`.
+
+If yours is a different one with the same chip, the [device tree](docs/linux.md#device-tree) is the place to start.
+
 ## What works
 
 | Part | State |
@@ -68,7 +77,7 @@ The lints in [Cargo.toml](Cargo.toml) are strict on purpose: no panics, no unche
 | --- | --- |
 | [src](src) | The interface. No standard library on the display, about 2 MB with all pictures. |
 | [projection](projection) | The Android Auto receiver, without BlueZ, libusb or a graphics toolkit |
-| [os/patches](os/patches) | Linux patches: clocks, pins, display, sound, video decoder, Bluetooth |
+| [os/patches](os/patches) | Linux patches: [device tree](docs/linux.md#device-tree), clocks, pins, display, sound, video decoder, Bluetooth |
 | [os/loader](os/loader) | Boot loader with two system slots |
 | [os/radio](os/radio) | Wi-Fi driver and programs |
 | [os/board](os/board), [deploy](deploy) | Build, tests, installation, SSH |

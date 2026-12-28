@@ -14,7 +14,7 @@ Found since, on Linux 6.18:
 
 | Component | Evidence from this board |
 | --- | --- |
-| Target | T86BA PND 7, application build 20231101, patch M45_CPAPAAMC |
+| Target | `t86ba_pnd_7`, sold by Hikity, part number Hikity-A3430G64QB-3UK in the shop. Application build 20231101, patch M45_CPAPAAMC. Bluetooth name starting with `T86B-`. |
 | SoC | Allwinner V831, FEL ID 0x1817, compatible allwinner,sun8iw19p1 |
 | CPU | ARM Cortex-A7, little-endian ARMv7 EABI hard float |
 | OS | Tina Linux (Neptune 399), kernel 4.9.118, musl ARM hard float |

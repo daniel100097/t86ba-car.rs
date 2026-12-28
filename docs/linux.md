@@ -42,6 +42,17 @@ git init -q && git add -Af . && git commit -qm 'Linux 6.18.71' && git tag base
 git am ../../../os/patches/*.patch
 ```
 
+## Device tree
+
+It comes with [patch 0012](../os/patches/0012-ARM-dts-sunxi-add-V831-SoC-and-T86BA-car-display.patch). With the patches applied, it is in `arch/arm/boot/dts/allwinner`:
+
+| File | Describes |
+| --- | --- |
+| `sun8i-v831-t86ba.dts` | This display: panel, touch, sound, Wi-Fi, Bluetooth, backlight, flash layout |
+| `sun8i-v831.dtsi` | The V831 and V833, for any board |
+
+For another board with this chip, copy the first file and compare it with the device tree of your factory system, which `os/extract.py` writes to `target/board/factory/stock.dts`. The panel has [a driver of its own](../os/patches/0015-drm-panel-add-the-T86BA-1024x600-panel.patch) with its start-up commands.
+
 ## Debug mode (FEL)
 
 FEL is the USB recovery mode in the chip's ROM. It works without any system in flash, so it is the way in for the first installation and the way back when nothing starts. There is no serial port. Nothing has to be opened or soldered.
@@ -73,7 +84,12 @@ cmp target/board/original-nor.bin target/board/second.bin
 docker run --rm -v "$PWD:$PWD" -w "$PWD" --user "$(id -u):$(id -g)" car-rs-kernel python3 os/extract.py
 ```
 
-Keep a copy somewhere safe. It is the only way back to the factory system, and it holds pairings and keys, so do not share it. The last command takes out the Bluetooth firmware, which the build needs and this repository must not contain.
+Keep a copy somewhere safe. It is the only way back to the factory system, and it holds pairings and keys, so do not share it. The last command takes out the Bluetooth firmware, which the build needs and this repository must not contain. It stops if the panel data differs from this display. This shows the name of the board, which should be `t86ba_pnd_7`:
+
+```sh
+docker run --rm -v "$PWD:$PWD" -w "$PWD" car-rs-kernel unsquashfs -cat \
+    target/board/factory/extend.squashfs share/minigui/res/data/build_info.lua
+```
 
 ## Build and install
 
