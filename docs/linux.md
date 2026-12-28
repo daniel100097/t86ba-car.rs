@@ -42,9 +42,28 @@ git init -q && git add -Af . && git commit -qm 'Linux 6.18.71' && git tag base
 git am ../../../os/patches/*.patch
 ```
 
+## Debug mode (FEL)
+
+FEL is the USB recovery mode in the chip's ROM. It works without any system in flash, so it is the way in for the first installation and the way back when nothing starts. There is no serial port. Nothing has to be opened or soldered.
+
+**Make the card, once.** Take [fel-sdboot.sunxi](https://github.com/linux-sunxi/sunxi-tools/blob/master/bin/fel-sdboot.sunxi) from sunxi-tools. It holds a few instructions that jump into FEL. Write it 8 KiB into any microSD card. This makes the data on the card unreadable, and the wrong device name destroys another disk, so check it with `lsblk` first:
+
+```sh
+sudo dd if=fel-sdboot.sunxi of=/dev/sdX bs=1024 seek=8 conv=fsync
+```
+
+**Enter it:**
+
+1. Unplug the display, insert the card and connect its USB port to your computer.
+2. Power the display.
+3. `lsusb -d 1f3a:efe8` now lists it, and `xfel version` names the chip.
+4. Remove the card. Otherwise every restart ends in FEL again.
+
+Once our system runs, `./os/board/enter-fel` does the same over SSH, without the card. A restart leaves FEL. `./os/board/enter-fel stock` clears a request that is still set.
+
 ## Back up the flash first
 
-FEL is the USB recovery mode of the chip. To enter it, power the display with an SD card that holds `fel-sdboot.sunxi` from [sunxi-tools](https://github.com/linux-sunxi/sunxi-tools), as [linux-sunxi.org](https://linux-sunxi.org/FEL) describes. Remove the card and plug the display into your computer. Then read the flash twice and compare:
+Enter FEL as above. Then read the flash twice and compare:
 
 ```sh
 mkdir -p target/board
@@ -69,9 +88,9 @@ Only run `install` after the display, touch and SSH worked from RAM. A Wi-Fi pro
 
 Commit kernel changes on top of the patches and run `os/board/export-patches`. The kernel configuration is [os/board/kernel.config](../os/board/kernel.config). `os/board/build` also rebuilds the Wi-Fi module when the configuration changes.
 
-## Develop on the display without touching flash
+## Debug on the display
 
-The emulator cannot test drivers for the real chip. Try kernel changes with a RAM boot first.
+The emulator cannot test drivers for the real chip. Try kernel changes from RAM first, where they cannot break the installed system:
 
 ```sh
 ./os/board/enter-fel    # restart into FEL over SSH
@@ -80,11 +99,22 @@ The emulator cannot test drivers for the real chip. Try kernel changes with a RA
 ./os/board/enter-fel stock   # restart from flash
 ```
 
-There is no serial port. A RAM boot arms the watchdog and sets the FEL flag, so a kernel that hangs returns to FEL by itself. The early console writes to a RAM page that can be read back over USB.
+A RAM boot arms the watchdog and sets the FEL flag, so a kernel that hangs returns to FEL by itself. The early console writes to a RAM page that can be read back over USB.
+
+On a running system, `./deploy/ssh/connect` opens a root shell. What to look at:
+
+| Where | What |
+| --- | --- |
+| `dmesg` | Kernel, Wi-Fi, start-up and which slot was confirmed |
+| `/tmp/car-rs.log` | The interface |
+| `/tmp/car-projection.log` | Android Auto: connections, frame rate, errors |
+| `/tmp/car-bluetooth.log` | Pairing and the search for the phone |
+| `touch /etc/car-trace` | Adds every protocol message to the Android Auto log, until you remove the file |
+| `car-rs --check` | Sound levels and Wi-Fi address |
 
 ## Recovery
 
-A system that does not start three times is replaced by the previous one. If neither starts, the display enters FEL by itself. If that fails too, use the SD card as for the backup. Then run `os/board/fel-boot` and `os/board/install`, which rewrites the loader, slot A and the settings. `xfel spinor write 0 target/board/original-nor.bin` brings the factory system back.
+A system that does not start three times is replaced by the previous one. If neither starts, the display enters FEL by itself. If that fails too, use the [card](#debug-mode-fel). Then run `os/board/fel-boot` and `os/board/install`, which rewrites the loader, slot A and the settings. `xfel spinor write 0 target/board/original-nor.bin` brings the factory system back.
 
 ## Status
 

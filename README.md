@@ -32,7 +32,7 @@ cargo run --release -- --demo
 
 ## Install it on a display
 
-[Linux on the T86BA](docs/linux.md) explains every step: the tools, the flash backup, the build, a trial run from RAM that leaves the flash alone, and the installation. [Board notes](docs/board.md) list the hardware.
+[Linux on the T86BA](docs/linux.md) explains every step: the tools, the [debug mode](docs/linux.md#debug-mode-fel) that also rescues a display that no longer starts, the flash backup, the build, a trial run from RAM that leaves the flash alone, and the installation. [Board notes](docs/board.md) list the hardware.
 
 Later updates take half a minute:
 
