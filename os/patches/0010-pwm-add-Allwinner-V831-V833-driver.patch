@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: car-rs <car-rs@localhost>
 Date: Mon, 28 Dec 2026 21:26:01 +0100
-Subject: [PATCH 10/19] pwm: add Allwinner V831/V833 driver
+Subject: [PATCH 10/22] pwm: add Allwinner V831/V833 driver
 
 ---
  drivers/pwm/Kconfig          |   8 ++

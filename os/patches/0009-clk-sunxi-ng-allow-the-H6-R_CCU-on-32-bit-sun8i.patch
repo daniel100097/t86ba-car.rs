@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: car-rs <car-rs@localhost>
 Date: Mon, 28 Dec 2026 21:26:01 +0100
-Subject: [PATCH 09/19] clk: sunxi-ng: allow the H6 R_CCU on 32-bit sun8i
+Subject: [PATCH 09/22] clk: sunxi-ng: allow the H6 R_CCU on 32-bit sun8i
 
 ---
  drivers/clk/sunxi-ng/Kconfig | 2 +-

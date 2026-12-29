@@ -8,6 +8,8 @@ use crate::{
     config::{Config, View, private_file},
     font::Page,
     frame::{self, Frame},
+    german,
+    language::Language,
     net::{self, Link},
     screen::{self, Command, Dump, Panel, Screen},
     session::{Action, Bluetooth, Event, Session, Touch, VIDEO},
@@ -77,6 +79,13 @@ pub struct Receiver {
     sessions: u32,
     /// Why the program itself is ending the session.
     failure: Option<Error>,
+    language: Language,
+}
+
+/// The one chosen in the launcher.
+fn language() -> Language {
+    let read = |path| std::fs::read(path).unwrap_or_default();
+    Language::new(&read("/etc/car-language"), &read("/etc/car-country"))
 }
 
 /// Runs until projection ends. `root` is the PEM certificate that phones must
@@ -160,6 +169,7 @@ impl Receiver {
             bluetooth: None,
             sessions: 0,
             failure: None,
+            language: language(),
         })
     }
 
@@ -191,6 +201,7 @@ impl Receiver {
     }
 
     fn show(&self, page: Page) {
+        let page = german::translate(page, self.language);
         let _ = self.screen.send(Command::Page(page));
     }
 
@@ -566,7 +577,7 @@ pub fn example_pages() -> Vec<(&'static str, Page)> {
     waiting.code = Some("402817".into());
     pages.push(("code", waiting.page()));
     waiting.paired();
-    waiting.status("The phone could not connect. Turn off its VPN.");
+    waiting.status("Your phone could not connect (-3). Turn off its VPN.");
     pages.push(("vpn", waiting.page()));
     pages
 }

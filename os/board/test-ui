@@ -68,9 +68,9 @@ with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, te
         wait_for(*home)
         tap(486, 496)
         # The chosen section has a lighter background.
-        for i, name in enumerate(["Android Auto", "Wi-Fi", "Sound", "Display", "System"]):
-            tap(150, 154 + i * 95)
-            wait_for(name, 260, 154 + i * 95, "203446")
+        for i, name in enumerate(["Android Auto", "Wi-Fi", "Sound", "Radio", "Display", "System"]):
+            tap(150, 148 + i * 78)
+            wait_for(name, 260, 148 + i * 78, "203446")
         tap(56, 56)
         wait_for(*home)
         print("ARM Linux displayed the launcher and responded to all pages.")

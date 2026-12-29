@@ -1,7 +1,9 @@
 //! Pages, and what a touch does on them.
 use crate::clock::Clock;
 use crate::draw::{BASE, BODY, BUTTON, Canvas, Color, MINT, SMALL, SOFT, TIMER, TITLE, WHITE};
+use crate::language::{Both, Language};
 use crate::phone::{Phone, Receiver};
+use crate::sound::{Output, Sound};
 use crate::text::{Line, Name};
 use crate::view::{AMBER, Area, LEFT, Look, PANEL, RIGHT, View, area};
 use crate::wifi::{Job, Network};
@@ -13,6 +15,8 @@ pub enum Page {
     Phone,
     Wifi,
     Sound,
+    /// The FM transmitter.
+    Radio,
     Display,
     System,
     /// Shows where the panel sees a finger.
@@ -23,25 +27,28 @@ pub enum Page {
 }
 
 /// What the settings list on the left.
-pub const SECTIONS: [(Page, &[u8]); 5] = [
-    (Page::Phone, b"Android Auto"),
-    (Page::Wifi, b"Wi-Fi"),
-    (Page::Sound, b"Sound"),
-    (Page::Display, b"Display"),
-    (Page::System, b"System"),
+pub const SECTIONS: [(Page, Both); 6] = [
+    (Page::Phone, Both("Android Auto", "Android Auto")),
+    (Page::Wifi, Both("Wi-Fi", "WLAN")),
+    (Page::Sound, Both("Sound", "Ton")),
+    (Page::Radio, Both("Radio", "Radio")),
+    (Page::Display, Both("Display", "Anzeige")),
+    (Page::System, Both("System", "System")),
 ];
 
 /// Work for the device.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Action {
     Wifi(Job),
-    /// Apply this output's level.
-    Volume(usize),
+    /// Apply all sound settings.
+    Sound,
     /// Play a test sound on this output only.
-    Chime(usize),
+    Chime(Output),
     /// Apply brightness and night mode.
     Light,
     TogglePhone,
+    /// Keep the language.
+    Language,
     RunCard,
     Restart,
 }
@@ -49,14 +56,17 @@ pub enum Action {
 /// A level someone can set.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Dial {
-    Volume(usize),
+    Volume(Output),
+    /// Of the FM transmitter.
+    Channel,
     Brightness,
 }
 
 impl Dial {
-    pub fn max(self) -> u8 {
+    pub const fn max(self) -> u8 {
         match self {
-            Self::Volume(i) => OUTPUTS.get(i).map_or(1, |o| o.max),
+            Self::Volume(output) => output.max(),
+            Self::Channel => Sound::CHANNELS,
             Self::Brightness => 10,
         }
     }
@@ -71,6 +81,10 @@ pub enum Tap {
     /// The level depends on where the finger is.
     Slide(Dial),
     Night,
+    /// The built-in speaker.
+    Speaker,
+    Transmit,
+    Language,
     Project,
     /// Ask for this network's password.
     Edit(Name),
@@ -83,81 +97,50 @@ pub enum Tap {
     Cancel,
 }
 
-pub struct Output {
-    pub label: &'static [u8],
-    /// Sound card, volume control and its channels.
-    #[cfg_attr(not(target_arch = "arm"), expect(dead_code, reason = "device only"))]
-    pub card: &'static core::ffi::CStr,
-    #[cfg_attr(not(target_arch = "arm"), expect(dead_code, reason = "device only"))]
-    pub control: &'static [u8],
-    #[cfg_attr(not(target_arch = "arm"), expect(dead_code, reason = "device only"))]
-    pub channels: u32,
-    pub max: u8,
-    /// The factory's level, used until something is saved.
-    #[cfg_attr(not(target_arch = "arm"), expect(dead_code, reason = "device only"))]
-    pub preset: u8,
+/// Hardware that answers.
+#[derive(Clone, Copy, Default)]
+pub struct Found {
+    /// The sound chip.
+    pub mixer: bool,
+    /// The FM chip.
+    pub transmitter: bool,
+    /// An SD card that holds a build.
+    pub card: bool,
 }
-
-pub const OUTPUTS: [Output; 3] = [
-    Output {
-        label: b"Speaker",
-        card: c"V831 Audio Codec",
-        control: b"Line Out Playback Volume",
-        channels: 1,
-        max: 31,
-        preset: 26,
-    },
-    Output {
-        label: b"Output 1",
-        card: c"ES8388",
-        control: b"Output 1 Playback Volume",
-        channels: 2,
-        max: 36,
-        preset: 30,
-    },
-    Output {
-        label: b"Output 2",
-        card: c"ES8388",
-        control: b"Output 2 Playback Volume",
-        channels: 2,
-        max: 36,
-        preset: 30,
-    },
-];
 
 pub struct Ui {
     pub page: Page,
+    pub language: Language,
     pub clock: Option<Clock>,
     pub wifi: Network,
     pub phone: Phone,
-    /// Levels of the outputs that exist.
-    pub volume: [Option<u8>; OUTPUTS.len()],
+    pub sound: Sound,
+    pub found: Found,
     /// The output that plays the test sound.
-    pub chime: Option<usize>,
+    pub chime: Option<Output>,
     /// From 1 to 10, if the backlight can be set.
     pub brightness: Option<u8>,
     pub night: bool,
     pub version: Option<Name>,
     /// Where the finger is on the touch test.
     pub point: Option<(i32, i32)>,
-    /// The SD card holds a build.
-    pub card: bool,
 }
 
 impl Default for Ui {
     fn default() -> Self {
         Self {
             page: Page::Home,
+            language: Language::default(),
             clock: None,
             wifi: Network::default(),
             phone: Phone::default(),
-            volume: [None; OUTPUTS.len()],
+            sound: Sound::default(),
+            found: Found::default(),
             chime: None,
             brightness: None,
             night: false,
             version: None,
             point: None,
-            card: false,
         }
     }
 }
@@ -203,6 +186,21 @@ impl Ui {
                 self.night = !self.night;
                 return Some(Action::Light);
             }
+            Tap::Speaker => {
+                self.sound.speaker = !self.sound.speaker;
+                return Some(Action::Sound);
+            }
+            Tap::Transmit => {
+                self.sound.transmit = !self.sound.transmit;
+                return Some(Action::Sound);
+            }
+            Tap::Language => {
+                self.language = match self.language {
+                    Language::English => Language::German,
+                    Language::German => Language::English,
+                };
+                return Some(Action::Language);
+            }
             Tap::Project => self.phone.requested = true,
             Tap::Edit(name) => self.wifi.edit = Some(name),
             Tap::More => self.wifi.more(),
@@ -223,32 +221,33 @@ impl Ui {
 
     fn set(&mut self, dial: Dial, level: u8) -> Option<Action> {
         let (now, level, action) = match dial {
-            Dial::Volume(i) => (self.volume.get_mut(i)?, level, Action::Volume(i)),
+            Dial::Volume(Output::Main) => (&mut self.sound.main, level, Action::Sound),
+            Dial::Volume(Output::Radio) => (&mut self.sound.radio, level, Action::Sound),
+            Dial::Channel => (&mut self.sound.channel, level, Action::Sound),
             // Never so dark that nobody finds the way back.
-            Dial::Brightness => (&mut self.brightness, level.max(1), Action::Light),
+            Dial::Brightness => (self.brightness.as_mut()?, level.max(1), Action::Light),
         };
-        let changed = now.is_some_and(|now| now != level);
-        changed.then(|| {
-            *now = Some(level);
-            action
-        })
+        let changed = *now != level;
+        *now = level;
+        changed.then_some(action)
     }
 
     fn show(&self, v: &mut View<'_>) {
         if let Some(name) = self.wifi.edit {
-            self.wifi.keyboard(v, name);
+            self.wifi.keyboard(v, name, self.language);
             return;
         }
         match self.page {
             Page::Home => self.home(v),
             Page::Touch => self.touch(v),
             Page::Card => self.card(v),
-            Page::Restart => Self::restart(v),
+            Page::Restart => self.restart(v),
             section => self.settings(v, section),
         }
     }
 
     fn home(&self, v: &mut View<'_>) {
+        let t = |english, german| self.language.of(Both(english, german));
         v.draw(|c| {
             scene::paint(c);
             icons::mountains(c, 77, 58, MINT);
@@ -256,10 +255,16 @@ impl Ui {
         });
         if let Some(clock) = self.clock {
             v.text(&TIMER, 50, 250, clock.time().bytes(), WHITE);
-            v.text(&BODY, 57, 300, clock.date().bytes(), SOFT);
+            v.text(&BODY, 57, 300, clock.date(self.language).bytes(), SOFT);
         } else {
-            v.text(&TITLE, 55, 226, b"Hello", WHITE);
-            v.text(&BODY, 57, 274, b"The time comes with Wi-Fi", SOFT);
+            v.text(&TITLE, 55, 226, t("Hello", "Hallo"), WHITE);
+            v.text(
+                &BODY,
+                57,
+                274,
+                t("The time comes with Wi-Fi", "Die Uhrzeit kommt über WLAN"),
+                SOFT,
+            );
         }
         if let Some((colour, text)) = self.phone_state() {
             v.draw(|c| c.dot(64, 408, 5, colour));
@@ -271,65 +276,93 @@ impl Ui {
         } else {
             (Look::Plain, WHITE, Tap::Go(Page::Phone))
         };
-        // Spaces make room for the icons.
-        v.button(area(56, 452, 296, 88), b"     Android Auto", look, tap);
-        v.draw(|c| icons::arrow(c, 106, 496, front));
-        let settings = Tap::Go(Page::Phone);
-        v.button(
-            area(376, 452, 220, 88),
-            b"     Settings",
-            Look::Plain,
-            settings,
-        );
-        v.draw(|c| icons::sliders(c, 426, 496, WHITE));
+        v.button(area(56, 452, 296, 88), b"", look, tap);
+        v.draw(|c| {
+            icons::arrow(c, 106, 496, front);
+            c.text(&BODY, 140, 505, b"Android Auto", front);
+        });
+        let label = t("Settings", "Einstellungen");
+        let settings = area(376, 452, BODY.width(label) + 120, 88);
+        v.button(settings, b"", Look::Plain, Tap::Go(Page::Phone));
+        v.draw(|c| {
+            icons::sliders(c, 426, 496, WHITE);
+            c.text(&BODY, 460, 505, label, WHITE);
+        });
         v.corner(self.wifi.ip.is_some(), self.brightness.map(|_| self.night));
+        if self.found.transmitter && self.sound.transmit {
+            let mut text = Line::default();
+            text.add(b"FM ").add(self.frequency().bytes());
+            v.text(&SMALL, 748, 64, text.bytes(), WHITE);
+        }
     }
 
     /// One line about the phone, if there is something to say.
-    const fn phone_state(&self) -> Option<(Color, &'static [u8])> {
+    fn phone_state(&self) -> Option<(Color, &'static [u8])> {
+        let t = |english, german| self.language.of(Both(english, german));
         let phone = &self.phone;
         Some(if phone.requested {
-            (AMBER, b"Android Auto starts as soon as Wi-Fi is free")
+            (
+                AMBER,
+                t(
+                    "Android Auto starts as soon as Wi-Fi is free",
+                    "Android Auto startet, sobald das WLAN frei ist",
+                ),
+            )
         } else if phone.error {
-            (AMBER, b"Something went wrong, please try again")
+            (
+                AMBER,
+                t(
+                    "Something went wrong, please try again",
+                    "Das hat nicht geklappt, bitte noch einmal",
+                ),
+            )
         } else if phone.connected.is_some() {
-            (MINT, b"Your phone is here")
+            (MINT, t("Your phone is here", "Dein Handy ist da"))
         } else if phone.selected.is_some() {
-            (SOFT, b"Waiting for your phone")
+            (SOFT, t("Waiting for your phone", "Warte auf dein Handy"))
         } else {
             return None;
         })
     }
 
     fn settings(&self, v: &mut View<'_>, section: Page) {
+        let t = |english, german| self.language.of(Both(english, german));
         v.draw(|c| {
             c.0.fill(BASE);
-            c.text(&TITLE, 112, 72, b"Settings", WHITE);
+            c.text(&TITLE, 112, 72, t("Settings", "Einstellungen"), WHITE);
             c.card(304, 112, 696, 464, 28, PANEL);
         });
         v.back(Page::Home);
         v.corner(self.wifi.ip.is_some(), self.brightness.map(|_| self.night));
-        for (y, (page, label)) in (112..).step_by(95).zip(SECTIONS) {
+        for (y, (page, label)) in (112..).step_by(78).zip(SECTIONS) {
             v.draw(|c| {
                 let here = page == section;
                 let back = if here { BUTTON } else { BASE };
                 let colour = if here { MINT } else { SOFT };
-                c.card(24, y, 256, 84, 24, back);
-                let (x, y) = (62, y + 42);
+                c.card(24, y, 256, 72, 22, back);
+                let (x, y) = (62, y + 36);
                 match page {
                     Page::Phone => icons::arrow(c, x, y, colour),
                     Page::Wifi => icons::wifi(c, x, y, colour),
                     Page::Sound => icons::sound(c, x, y, colour),
+                    Page::Radio => icons::radio(c, x, y, colour),
                     Page::Display => icons::sun(c, x, y, colour),
                     _ => icons::sliders(c, x, y, colour),
                 }
-                c.text(&BODY, 98, y + 9, label, if here { WHITE } else { SOFT });
+                c.text(
+                    &BODY,
+                    98,
+                    y + 9,
+                    self.language.of(label),
+                    if here { WHITE } else { SOFT },
+                );
             });
-            v.touch(area(24, y, 256, 84), Tap::Go(page));
+            v.touch(area(24, y, 256, 72), Tap::Go(page));
         }
         match section {
-            Page::Wifi => self.wifi.show(v),
+            Page::Wifi => self.wifi.show(v, self.language),
             Page::Sound => self.sound(v),
+            Page::Radio => self.radio(v),
             Page::Display => self.display(v),
             Page::System => self.system(v),
             _ => self.android_auto(v),
@@ -337,37 +370,47 @@ impl Ui {
     }
 
     fn android_auto(&self, v: &mut View<'_>) {
+        let t = |english, german| self.language.of(Both(english, german));
         match self.phone.receiver {
             Receiver::Ready => {}
             Receiver::Missing => {
                 v.row(
                     120,
-                    b"Not installed",
-                    b"This system has no Android Auto program.",
+                    t("Not installed", "Nicht installiert"),
+                    t(
+                        "This system has no Android Auto program.",
+                        "Dieses System hat kein Android-Auto-Programm.",
+                    ),
                 );
                 return;
             }
             Receiver::NeedsCertificate => {
                 v.row(
                     120,
-                    b"Certificate missing",
-                    b"Phones only talk to a display with a head unit certificate.",
+                    t("Certificate missing", "Zertifikat fehlt"),
+                    t(
+                        "Phones only talk to a display with a head unit certificate.",
+                        "Handys verlangen das Zertifikat eines Autoradios.",
+                    ),
                 );
                 return;
             }
         }
         let target = self.phone.target();
         let state: &[u8] = match (self.phone.connected, target) {
-            (Some(_), _) => b"Connected over Bluetooth",
-            (None, Some(_)) => b"Not nearby",
-            _ => b"Open Android Auto to pair one, or bring a paired phone",
+            (Some(_), _) => t("Connected over Bluetooth", "Über Bluetooth verbunden"),
+            (None, Some(_)) => t("Not nearby", "Nicht in der Nähe"),
+            _ => t(
+                "Open Android Auto to pair one, or bring a paired phone",
+                "Zum Koppeln Android Auto öffnen",
+            ),
         };
         v.row(
             120,
             if target.is_some() {
-                b"Your phone"
+                t("Your phone", "Dein Handy")
             } else {
-                b"No phone"
+                t("No phone", "Kein Handy")
             },
             state,
         );
@@ -385,22 +428,28 @@ impl Ui {
             let toggle = Tap::Do(Action::TogglePhone);
             v.switch(
                 236,
-                b"Start by itself",
-                b"Whenever this phone is nearby",
+                t("Start by itself", "Automatisch starten"),
+                t(
+                    "Whenever this phone is nearby",
+                    "Sobald dieses Handy in der Nähe ist",
+                ),
                 on,
                 toggle,
             );
         } else {
             v.row(
                 236,
-                b"Start by itself",
-                b"Available once a phone is connected",
+                t("Start by itself", "Automatisch starten"),
+                t(
+                    "Available once a phone is connected",
+                    "Geht, sobald ein Handy verbunden ist",
+                ),
             );
         }
         v.rule(344);
         v.button(
             area(LEFT, 376, 340, 72),
-            b"Open Android Auto",
+            t("Open Android Auto", "Android Auto öffnen"),
             Look::Primary,
             Tap::Project,
         );
@@ -408,7 +457,10 @@ impl Ui {
             &SMALL,
             LEFT,
             492,
-            b"To come back, hold three fingers on the screen.",
+            t(
+                "To come back, hold three fingers on the screen.",
+                "Zurück: drei Finger auf dem Bildschirm halten.",
+            ),
             SOFT,
         );
         if self.phone.requested || self.phone.error {
@@ -417,83 +469,242 @@ impl Ui {
         }
     }
 
+    /// The name of a level, its value and a test sound.
+    fn level(&self, v: &mut View<'_>, y: i32, title: &[u8], output: Output, level: u8) {
+        let t = |english, german| self.language.of(Both(english, german));
+        v.text(&BODY, LEFT, y + 42, title, WHITE);
+        v.draw(|c| {
+            let mut text = Line::default();
+            text.number(u32::from(level) * 100 / u32::from(output.max()));
+            text.add(b" %");
+            let x = LEFT + BODY.width(title) + 20;
+            c.text(&SMALL, x, y + 41, text.bytes(), SOFT);
+        });
+        let test = area(RIGHT - 130, y + 8, 130, 52);
+        match self.chime {
+            Some(playing) if playing == output => {
+                v.draw(|c| c.center(&BODY, test.x + 65, y + 43, t("Playing", "Läuft"), MINT));
+            }
+            Some(_) => {}
+            None => {
+                let chime = Tap::Do(Action::Chime(output));
+                v.button(test, b"Test", Look::Plain, chime);
+            }
+        }
+        v.slider(y + 72, Dial::Volume(output), level);
+    }
+
     fn sound(&self, v: &mut View<'_>) {
-        for (i, (output, level)) in OUTPUTS.iter().zip(self.volume).enumerate() {
-            let y = 118 + i32::try_from(i).unwrap_or(0) * 152;
-            if i > 0 {
-                v.rule(y);
-            }
-            v.text(&BODY, LEFT, y + 48, output.label, WHITE);
-            let Some(level) = level else {
-                v.text(&SMALL, LEFT, y + 90, b"Not available", SOFT);
-                continue;
-            };
-            v.draw(|c| {
-                let mut text = Line::default();
-                text.number(u32::from(level) * 100 / u32::from(output.max));
-                text.add(b" %");
-                c.text(&SMALL, LEFT + 130, y + 47, text.bytes(), SOFT);
-            });
-            let test = area(RIGHT - 130, y + 14, 130, 52);
-            match self.chime {
-                Some(playing) if playing == i => {
-                    v.draw(|c| c.center(&BODY, test.x + 65, y + 49, b"Playing", MINT));
-                }
-                Some(_) => {}
-                None => v.button(test, b"Test", Look::Plain, Tap::Do(Action::Chime(i))),
-            }
-            v.slider(y + 80, Dial::Volume(i), level);
+        let t = |english, german| self.language.of(Both(english, german));
+        if !self.found.mixer {
+            v.row(
+                120,
+                t("No sound", "Kein Ton"),
+                t(
+                    "The sound chip does not answer.",
+                    "Der Soundchip antwortet nicht.",
+                ),
+            );
+            return;
+        }
+        self.level(
+            v,
+            122,
+            t("Volume", "Lautstärke"),
+            Output::Main,
+            self.sound.main,
+        );
+        v.rule(272);
+        let detail: &[u8] = if self.sound.speaker {
+            t(
+                "Plays together with the AUX socket",
+                "Spielt zusammen mit der AUX-Buchse",
+            )
+        } else {
+            t("Only the AUX socket plays", "Nur die AUX-Buchse spielt")
+        };
+        let on = self.sound.speaker;
+        v.switch(
+            280,
+            t("Built-in speaker", "Eingebauter Lautsprecher"),
+            detail,
+            on,
+            Tap::Speaker,
+        );
+        v.rule(388);
+        let detail: &[u8] = if self.sound.transmit {
+            t(
+                "On. Turn the volume down to hear only the radio.",
+                "An. Lautstärke auf null, um nur das Radio zu hören.",
+            )
+        } else {
+            t(
+                "Sends the sound to the radio of the car",
+                "Schickt den Ton an das Autoradio",
+            )
+        };
+        v.row(396, t("FM transmitter", "UKW-Sender"), detail);
+        let open = area(RIGHT - 130, 420, 130, 60);
+        v.button(open, t("Open", "Öffnen"), Look::Plain, Tap::Go(Page::Radio));
+    }
+
+    /// Such as "106.0".
+    fn frequency(&self) -> Line {
+        let frequency = u32::from(self.sound.frequency());
+        let mut line = Line::default();
+        line.number(frequency / 10);
+        line.add(self.language.of(Both(".", ",")));
+        line.number(frequency % 10);
+        line
+    }
+
+    fn radio(&self, v: &mut View<'_>) {
+        let t = |english, german| self.language.of(Both(english, german));
+        if !self.found.transmitter {
+            v.row(
+                120,
+                t("No transmitter", "Kein Sender"),
+                t(
+                    "The FM chip does not answer.",
+                    "Der UKW-Chip antwortet nicht.",
+                ),
+            );
+            return;
+        }
+        let on = self.sound.transmit;
+        let detail = t(
+            "Your car radio plays the sound of this display",
+            "Dein Autoradio spielt den Ton dieses Displays",
+        );
+        v.switch(
+            112,
+            t("FM transmitter", "UKW-Sender"),
+            detail,
+            on,
+            Tap::Transmit,
+        );
+        v.rule(216);
+        v.draw(|c| {
+            let colour = if on { WHITE } else { SOFT };
+            let number = self.frequency();
+            c.text(&TITLE, LEFT, 272, number.bytes(), colour);
+            let x = LEFT + TITLE.width(number.bytes()) + 12;
+            c.text(&BODY, x, 272, b"MHz", colour);
+            let hint = t(
+                "Tune your radio to this. Pick one without a station.",
+                "Stelle dein Radio hierauf ein. Nimm eine freie Frequenz.",
+            );
+            c.text(&SMALL, LEFT, 306, hint, SOFT);
+        });
+        v.slider(324, Dial::Channel, self.sound.channel);
+        v.rule(404);
+        if on {
+            self.level(
+                v,
+                408,
+                t("Loudness", "Pegel"),
+                Output::Radio,
+                self.sound.radio,
+            );
+        } else {
+            v.text(
+                &SMALL,
+                LEFT,
+                452,
+                t(
+                    "Switch it on to set the loudness and to test it.",
+                    "Einschalten, um den Pegel einzustellen und zu testen.",
+                ),
+                SOFT,
+            );
         }
     }
 
     fn display(&self, v: &mut View<'_>) {
+        let t = |english, german| self.language.of(Both(english, german));
         if let Some(level) = self.brightness {
-            v.row(116, b"Brightness", b"");
+            v.row(116, t("Brightness", "Helligkeit"), b"");
             v.slider(180, Dial::Brightness, level);
             v.rule(264);
-            let detail = b"Darker, also in Android Auto";
-            v.switch(272, b"Night mode", detail, self.night, Tap::Night);
+            let detail = t(
+                "Darker, also in Android Auto",
+                "Dunkler, auch in Android Auto",
+            );
+            v.switch(
+                272,
+                t("Night mode", "Nachtmodus"),
+                detail,
+                self.night,
+                Tap::Night,
+            );
             v.rule(380);
         }
         v.row(
             388,
-            b"Touch test",
-            b"Shows where the screen feels your finger",
+            t("Touch test", "Touch-Test"),
+            t(
+                "Shows where the screen feels your finger",
+                "Zeigt, wo der Bildschirm deinen Finger spürt",
+            ),
         );
         let open = area(RIGHT - 130, 412, 130, 60);
-        v.button(open, b"Open", Look::Plain, Tap::Go(Page::Touch));
+        v.button(open, t("Open", "Öffnen"), Look::Plain, Tap::Go(Page::Touch));
     }
 
     fn system(&self, v: &mut View<'_>) {
+        let t = |english, german| self.language.of(Both(english, german));
         let version = self.version.unwrap_or_default();
-        v.row(116, b"Version", version.bytes());
-        v.rule(224);
-        let title = b"SSH over Wi-Fi";
+        v.row(104, t("Version", "Version"), version.bytes());
+        for y in [202, 294, 386, 478] {
+            v.rule(y);
+        }
+        let right = |y| area(RIGHT - 130, y + 22, 130, 60);
+        // Both names in their own language, to find the way back.
+        v.row(196, t("Language", "Sprache"), t("English", "Deutsch"));
+        v.button(
+            right(196),
+            t("Deutsch", "English"),
+            Look::Plain,
+            Tap::Language,
+        );
+        let title = t("SSH over Wi-Fi", "SSH über WLAN");
         match (&self.wifi, self.wifi.ip) {
-            (Network { busy: true, .. }, _) => v.row(230, title, self.wifi.status),
+            (Network { busy: true, .. }, _) => {
+                v.row(288, title, self.language.of(self.wifi.status));
+            }
             (Network { ssh: true, .. }, _) => {
                 let close = Tap::Do(Action::Wifi(Job::CloseSsh));
-                v.switch(
-                    230,
-                    title,
-                    b"Port 2222, keys only, until the next start",
-                    true,
-                    close,
+                let detail = t(
+                    "Port 2222, keys only, until the next start",
+                    "Port 2222, nur mit Schlüssel, bis zum Neustart",
                 );
+                v.switch(288, title, detail, true, close);
             }
             (_, Some(_)) => {
                 let open = Tap::Do(Action::Wifi(Job::OpenSsh));
-                v.switch(230, title, b"To update without a cable", false, open);
+                let detail = t("To update without a cable", "Für Updates ohne Kabel");
+                v.switch(288, title, detail, false, open);
             }
-            _ => v.row(230, title, b"Needs a Wi-Fi connection. USB always works."),
+            _ => v.row(
+                288,
+                title,
+                t(
+                    "Needs a Wi-Fi connection. USB always works.",
+                    "Braucht WLAN. Über USB geht es immer.",
+                ),
+            ),
         }
-        v.rule(338);
-        v.row(344, b"SD card", b"Try a build from a card");
-        let right = |y| area(RIGHT - 130, y, 130, 60);
-        v.button(right(366), b"Open", Look::Plain, Tap::Go(Page::Card));
-        v.rule(452);
-        v.row(458, b"Restart", b"Takes half a minute");
-        v.button(right(480), b"Restart", Look::Plain, Tap::Go(Page::Restart));
+        let detail = t(
+            "Try a build from a card",
+            "Eine Version von der Karte testen",
+        );
+        v.row(380, t("SD card", "SD-Karte"), detail);
+        let card = Tap::Go(Page::Card);
+        v.button(right(380), t("Open", "Öffnen"), Look::Plain, card);
+        let detail = t("Takes half a minute", "Dauert eine halbe Minute");
+        v.row(472, t("Restart", "Neustart"), detail);
+        let restart = Tap::Go(Page::Restart);
+        v.button(right(472), t("Restart", "Neustart"), Look::Plain, restart);
     }
 
     /// A page of its own with a headline, leading back to a section.
@@ -506,7 +717,8 @@ impl Ui {
     }
 
     fn touch(&self, v: &mut View<'_>) {
-        Self::dialog(v, b"Touch test", Page::Display);
+        let t = |english, german| self.language.of(Both(english, german));
+        Self::dialog(v, t("Touch test", "Touch-Test"), Page::Display);
         v.draw(|c| {
             for y in (144..600).step_by(48) {
                 for x in (32..1024).step_by(48) {
@@ -514,7 +726,13 @@ impl Ui {
                 }
             }
             let Some((x, y)) = self.point else {
-                c.center(&BODY, 512, 320, b"Touch or drag anywhere", WHITE);
+                c.center(
+                    &BODY,
+                    512,
+                    320,
+                    t("Touch or drag anywhere", "Tippe oder wische irgendwo"),
+                    WHITE,
+                );
                 return;
             };
             c.rect(x, 0, 1, 600, MINT);
@@ -531,41 +749,68 @@ impl Ui {
     }
 
     fn card(&self, v: &mut View<'_>) {
-        Self::dialog(v, b"SD card", Page::System);
-        let lines: [&[u8]; 2] = if self.card {
+        let t = |english, german| self.language.of(Both(english, german));
+        Self::dialog(v, t("SD card", "SD-Karte"), Page::System);
+        let lines: [&[u8]; 2] = if self.found.card {
             [
-                b"The card holds a build of car-rs.",
-                b"It runs with all rights. Only start your own.",
+                t(
+                    "The card holds a build of car-rs.",
+                    "Auf der Karte ist eine Version von car-rs.",
+                ),
+                t(
+                    "It runs with all rights. Only start your own.",
+                    "Sie bekommt alle Rechte. Starte nur deine eigene.",
+                ),
             ]
         } else {
             [
-                b"Waiting for a card with a build.",
-                b"Copy car-rs to the top level of a FAT32 card and insert it.",
+                t(
+                    "Waiting for a card with a build.",
+                    "Warte auf eine Karte mit einer Version.",
+                ),
+                t(
+                    "Copy car-rs to the top level of a FAT32 card and insert it.",
+                    "Kopiere car-rs direkt auf eine FAT32-Karte und stecke sie ein.",
+                ),
             ]
         };
         for (y, line) in (190..).step_by(44).zip(lines) {
             v.text(&BODY, 112, y, line, SOFT);
         }
-        if self.card && !self.wifi.busy {
+        if self.found.card && !self.wifi.busy {
             let run = Tap::Do(Action::RunCard);
-            v.button(area(112, 300, 220, 72), b"Run it", Look::Primary, run);
+            v.button(
+                area(112, 300, 220, 72),
+                t("Run it", "Starten"),
+                Look::Primary,
+                run,
+            );
         }
     }
 
-    fn restart(v: &mut View<'_>) {
-        Self::dialog(v, b"Restart now?", Page::System);
+    fn restart(&self, v: &mut View<'_>) {
+        let t = |english, german| self.language.of(Both(english, german));
+        Self::dialog(v, t("Restart now?", "Jetzt neu starten?"), Page::System);
         v.text(
             &BODY,
             112,
             190,
-            b"The display is back in half a minute.",
+            t(
+                "The display is back in half a minute.",
+                "Das Display ist in einer halben Minute zurück.",
+            ),
             SOFT,
         );
         let restart = Tap::Do(Action::Restart);
-        v.button(area(112, 256, 220, 72), b"Restart", Look::Primary, restart);
+        v.button(
+            area(112, 256, 220, 72),
+            t("Restart", "Neustart"),
+            Look::Primary,
+            restart,
+        );
         v.button(
             area(356, 256, 220, 72),
-            b"Cancel",
+            t("Cancel", "Abbrechen"),
             Look::Plain,
             Tap::Go(Page::System),
         );
@@ -580,9 +825,12 @@ mod tests {
     /// Everything is available and connected.
     fn full() -> Ui {
         let mut ui = Ui {
-            volume: [Some(31), Some(25), Some(0)],
+            found: Found {
+                mixer: true,
+                transmitter: true,
+                card: true,
+            },
             brightness: Some(8),
-            card: true,
             ..Ui::default()
         };
         ui.phone.receiver = Receiver::Ready;
@@ -593,11 +841,12 @@ mod tests {
         ui
     }
 
-    const PAGES: [Page; 9] = [
+    const PAGES: [Page; 10] = [
         Page::Home,
         Page::Phone,
         Page::Wifi,
         Page::Sound,
+        Page::Radio,
         Page::Display,
         Page::System,
         Page::Touch,
@@ -648,6 +897,9 @@ mod tests {
             ui.page = page;
             check(&ui, &format!("{page:?}"));
         }
+        ui.sound.transmit = true;
+        ui.page = Page::Radio;
+        check(&ui, "transmitting");
         ui.wifi.edit = Name::new(b"Home");
         (0..8).for_each(|_| ui.wifi.password.push(b'x'));
         check(&ui, "keyboard");
@@ -656,7 +908,11 @@ mod tests {
     #[test]
     fn every_page_paints_and_leads_home() {
         let mut frame = vec![0; W * H];
-        for mut ui in [Ui::default(), full()] {
+        let german = Ui {
+            language: Language::German,
+            ..full()
+        };
+        for mut ui in [Ui::default(), full(), german] {
             for page in PAGES {
                 ui.page = page;
                 ui.paint(&mut frame);
@@ -665,6 +921,16 @@ mod tests {
                 }
                 assert_eq!(ui.page, Page::Home, "{page:?}");
             }
+        }
+    }
+
+    #[test]
+    fn the_language_switches_both_ways() {
+        let mut ui = full();
+        ui.page = Page::System;
+        for language in [Language::German, Language::English] {
+            assert_eq!(press(&mut ui, Tap::Language), Some(Action::Language));
+            assert_eq!(ui.language, language);
         }
     }
 
@@ -698,25 +964,23 @@ mod tests {
     fn levels_step_slide_and_stop_at_the_ends() {
         let mut ui = full();
         ui.page = Page::Sound;
+        let main = Dial::Volume(Output::Main);
+        ui.sound.main = 36;
         // Already at its highest level
-        assert_eq!(press(&mut ui, Tap::Set(Dial::Volume(0), 31)), None);
-        let step = Tap::Set(Dial::Volume(1), 24);
-        assert_eq!(press(&mut ui, step), Some(Action::Volume(1)));
-        assert_eq!(ui.volume[1], Some(24));
-        let bar = |ui: &Ui| {
-            let slide = Tap::Slide(Dial::Volume(1));
-            controls(ui).iter().find(|(_, t)| *t == slide).unwrap().0
-        };
-        let from = (bar(&ui).x, bar(&ui).y + 20);
-        assert_eq!(ui.drag(from, (1023, 0)), Some(Action::Volume(1)));
-        assert_eq!(ui.volume[1], Some(36));
+        assert_eq!(press(&mut ui, Tap::Set(main, 36)), None);
+        assert_eq!(press(&mut ui, Tap::Set(main, 35)), Some(Action::Sound));
+        assert_eq!(ui.sound.main, 35);
+        let bar = find(&ui, Tap::Slide(main));
+        let from = (bar.x, bar.y + 20);
+        assert_eq!(ui.drag(from, (1023, 0)), Some(Action::Sound));
+        assert_eq!(ui.sound.main, 36);
         assert_eq!(ui.drag(from, (1023, 0)), None);
-        assert_eq!(ui.drag(from, (0, 0)), Some(Action::Volume(1)));
-        assert_eq!(ui.volume[1], Some(0));
+        assert_eq!(ui.drag(from, (0, 0)), Some(Action::Sound));
+        assert_eq!(ui.sound.main, 0);
         // A finger that came down elsewhere does nothing.
         assert_eq!(ui.drag((10, 590), from), None);
-        ui.volume[1] = None;
-        assert!(!offers(&ui, Tap::Slide(Dial::Volume(1))));
+        ui.found.mixer = false;
+        assert!(!offers(&ui, Tap::Slide(main)));
 
         ui.page = Page::Display;
         ui.brightness = Some(2);
@@ -726,6 +990,24 @@ mod tests {
         assert_eq!(ui.brightness, Some(1));
         assert_eq!(press(&mut ui, Tap::Night), Some(Action::Light));
         assert!(ui.night);
+    }
+
+    #[test]
+    fn the_transmitter_only_tests_while_it_is_on() {
+        let mut ui = full();
+        ui.page = Page::Radio;
+        let chime = Tap::Do(Action::Chime(Output::Radio));
+        assert!(!offers(&ui, chime));
+        assert_eq!(press(&mut ui, Tap::Transmit), Some(Action::Sound));
+        assert!(ui.sound.transmit);
+        assert_eq!(press(&mut ui, chime), Some(Action::Chime(Output::Radio)));
+        let up = Tap::Set(Dial::Channel, 186);
+        assert_eq!(press(&mut ui, up), Some(Action::Sound));
+        assert_eq!(ui.frequency().bytes(), b"106.1");
+        ui.sound.channel = 5;
+        assert_eq!(ui.frequency().bytes(), b"88.0");
+        ui.found.transmitter = false;
+        assert!(!offers(&ui, Tap::Transmit));
     }
 
     #[test]
@@ -751,7 +1033,7 @@ mod tests {
         ui.page = Page::Card;
         let run = Tap::Do(Action::RunCard);
         assert_eq!(press(&mut ui, run), Some(Action::RunCard));
-        ui.card = false;
+        ui.found.card = false;
         assert!(!offers(&ui, run));
     }
 }

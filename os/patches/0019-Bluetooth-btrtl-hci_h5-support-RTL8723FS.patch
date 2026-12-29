@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: car-rs <car-rs@localhost>
 Date: Mon, 28 Dec 2026 21:59:27 +0100
-Subject: [PATCH 19/19] Bluetooth: btrtl, hci_h5: support RTL8723FS
+Subject: [PATCH 19/22] Bluetooth: btrtl, hci_h5: support RTL8723FS
 
 The stock V831 firmware table matches lmp_subver 0x8723 and hci_rev 0xf with
 hci_ver 0x8 or 0xb, over H5. Its epatch file carries project id 19.

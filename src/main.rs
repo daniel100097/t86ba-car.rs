@@ -8,10 +8,12 @@ mod icons;
 #[cfg(any(test, target_arch = "arm"))]
 mod image;
 mod input;
+mod language;
 mod phone;
 #[cfg(any(test, target_arch = "arm"))]
 mod pixel;
 mod scene;
+mod sound;
 mod text;
 mod ui;
 mod view;
@@ -21,6 +23,8 @@ mod wifi;
 mod backend;
 #[cfg(target_arch = "arm")]
 mod device;
+#[cfg(target_arch = "arm")]
+mod fm;
 #[cfg(target_arch = "arm")]
 mod os;
 #[cfg(target_arch = "arm")]

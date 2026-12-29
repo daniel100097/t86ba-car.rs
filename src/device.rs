@@ -1,13 +1,13 @@
 //! The panel, the touchscreen and the main loop on the display.
 use crate::{
-    backend::{Backend, volume},
+    backend::{Backend, MAIN, RADIO, SPEAKER, mixer},
     clock::Clock,
     draw::{H, W},
     input::{self, Event, Touch},
     os::{self, File},
     pixel::Format,
     text::Line,
-    ui::{Action, OUTPUTS, Page, Ui},
+    ui::{Action, Page, Ui},
     update,
 };
 use core::{ffi::CStr, mem::zeroed};
@@ -195,7 +195,8 @@ impl Launcher {
         let Self { ui, backend } = self;
         match action {
             Action::Wifi(job) => backend.start(ui, job),
-            Action::Volume(output) => backend.volume(ui, output, now),
+            Action::Sound => backend.sound(ui, now),
+            Action::Language => Backend::language(ui),
             Action::Chime(output) => backend.chime(ui, output),
             Action::Light => backend.brightness(ui, now),
             Action::TogglePhone => Backend::toggle(ui),
@@ -270,8 +271,8 @@ fn run(frame: &mut [u32]) -> Option<i32> {
         let ui = &mut launcher.ui;
         if ui.page == Page::Card && (second || dirty) {
             let card = card_present();
-            dirty |= card != ui.card;
-            ui.card = card;
+            dirty |= card != ui.found.card;
+            ui.found.card = card;
         }
         let busy = ui.wifi.busy || ui.wifi.edit.is_some() || ui.chime.is_some();
         if ui.phone.launch(busy) {
@@ -294,9 +295,9 @@ fn check() -> i32 {
     Backend::refresh(&mut ui);
     let mut text = Line::default();
     text.add(b"mixer:");
-    for output in &OUTPUTS {
+    for control in [MAIN, RADIO, SPEAKER] {
         text.add(b" ");
-        match volume(output, None) {
+        match mixer(&control, None) {
             Some(level) => text.two(level.into()),
             None => text.add(b"--"),
         };

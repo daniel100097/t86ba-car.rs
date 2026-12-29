@@ -4,7 +4,7 @@ An open system for the **T86BA car display**, a 7 inch touchscreen with an Allwi
 
 | Start page | Settings |
 | --- | --- |
-| ![Start page with clock and landscape](docs/launcher.png) | ![Sound settings](docs/settings.png) |
+| ![Start page with clock and landscape](docs/launcher.png) | ![Settings of the FM transmitter](docs/settings.png) |
 
 > [!WARNING]
 > This is for people who like to take things apart. It erases the factory system, was only ever tested on **one display**, and may leave yours without a working system. Make a flash backup first. It has no reversing camera or parking aid. Use it while parked.
@@ -22,12 +22,13 @@ If yours is a different one with the same chip, the [device tree](docs/linux.md#
 
 | Part | State |
 | --- | --- |
-| Display, touch, brightness | Works. |
+| Display, touch, brightness | Works. In English and German. |
 | Android Auto, wireless | Works with a Pixel 8: 1280 × 720 at about 50 fps, scrolling and zooming. It starts by itself when the phone is nearby. You need your own [head unit certificate](projection/README.md#what-is-authenticated), none is included. |
 | Wi-Fi, Bluetooth | Work: WPA2 client, access point for the phone, pairing. |
-| Sound | **Not heard yet.** The drivers play without errors, but the test sound was not audible. |
+| Sound | The built-in speaker and the AUX socket work. |
+| FM transmitter | Sends the sound to the car radio. The signal was measured at the chip, not yet heard on a radio. |
 | Updates | Over SSH with two systems in flash. A system that does not start is replaced by the previous one. |
-| FM transmitter, infrared, wired phones | Not supported. |
+| Infrared, wired phones | Not supported. |
 
 The flash still holds a small first stage by Allwinner, which sets up the memory. The Wi-Fi and Bluetooth chips run firmware by Realtek.
 

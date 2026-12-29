@@ -28,6 +28,19 @@ fn clip(from: i32, to: i32, limit: usize) -> Range<usize> {
     within(from)..within(to)
 }
 
+/// The characters of UTF-8 text as Latin-1. The fonts have no others.
+fn characters(text: &[u8]) -> impl Iterator<Item = u8> {
+    let mut lead = 0;
+    text.iter().filter_map(move |&byte| {
+        let before = core::mem::replace(&mut lead, byte);
+        match (before, byte) {
+            (_, ..0x80) | (0xc2, 0x80..0xc0) => Some(byte),
+            (0xc3, 0x80..0xc0) => Some(byte + 0x40),
+            _ => None,
+        }
+    })
+}
+
 /// Rasterized by build.rs.
 pub struct Font {
     /// Nine bytes per character: offset in `pixels`, left, top, width, height
@@ -86,7 +99,7 @@ impl Font {
     }
 
     pub fn width(&self, text: &[u8]) -> i32 {
-        let glyphs = text.iter().filter_map(|&c| self.glyph(c));
+        let glyphs = characters(text).filter_map(|c| self.glyph(c));
         glyphs.map(|g| g.advance).sum()
     }
 }
@@ -177,7 +190,7 @@ impl Canvas<'_> {
 
     /// Text on the baseline `y`.
     pub fn text(&mut self, font: &Font, mut x: i32, y: i32, text: &[u8], c: Color) {
-        for glyph in text.iter().filter_map(|&character| font.glyph(character)) {
+        for glyph in characters(text).filter_map(|c| font.glyph(c)) {
             let (left, top) = (x + glyph.left, y + glyph.top);
             x += glyph.advance;
             if glyph.width == 0 {
@@ -201,5 +214,24 @@ impl Canvas<'_> {
 
     pub fn center(&mut self, font: &Font, x: i32, y: i32, text: &[u8], c: Color) {
         self.text(font, x - font.width(text) / 2, y, text, c);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn umlauts_have_one_glyph_each() {
+        let text = "A\u{e4}\u{df}\u{20ac}z\u{a0}".as_bytes();
+        let codes: Vec<_> = characters(text).collect();
+        // The euro sign is not in Latin-1.
+        assert_eq!(codes, [b'A', 0xe4, 0xdf, b'z', 0xa0]);
+        for font in [&BODY, &SMALL, &TITLE] {
+            assert!("äöüÄÖÜß".chars().all(|c| {
+                let mut buffer = [0; 4];
+                font.width(c.encode_utf8(&mut buffer).as_bytes()) > 5
+            }));
+        }
     }
 }

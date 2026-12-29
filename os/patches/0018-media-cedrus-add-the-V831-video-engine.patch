@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: car-rs <car-rs@localhost>
 Date: Mon, 28 Dec 2026 21:56:18 +0100
-Subject: [PATCH 18/19] media: cedrus: add the V831 video engine
+Subject: [PATCH 18/22] media: cedrus: add the V831 video engine
 
 SRAM C is switched by a register outside the engine. Hold the engine in reset
 before gating its clocks, which can hang the V831 bus otherwise.

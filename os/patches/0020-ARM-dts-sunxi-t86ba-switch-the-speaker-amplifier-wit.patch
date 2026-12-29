@@ -1,0 +1,65 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: car-rs <car-rs@localhost>
+Date: Tue, 29 Dec 2026 00:49:42 +0100
+Subject: [PATCH 20/22] ARM: dts: sunxi: t86ba: switch the speaker amplifier
+ with output 2
+
+The speaker and the AUX socket share output 2 of the ES8388, output 1 feeds the
+QN8027 FM transmitter. Nothing audible is connected to the codec in the SoC.
+---
+ .../boot/dts/allwinner/sun8i-v831-t86ba.dts   | 28 ++++++++++++++-----
+ 1 file changed, 21 insertions(+), 7 deletions(-)
+
+diff --git a/arch/arm/boot/dts/allwinner/sun8i-v831-t86ba.dts b/arch/arm/boot/dts/allwinner/sun8i-v831-t86ba.dts
+index 289903d..9e81797 100644
+--- a/arch/arm/boot/dts/allwinner/sun8i-v831-t86ba.dts
++++ b/arch/arm/boot/dts/allwinner/sun8i-v831-t86ba.dts
+@@ -78,12 +78,20 @@ sound {
+ 		simple-audio-card,name = "ES8388";
+ 		simple-audio-card,format = "i2s";
+ 		simple-audio-card,mclk-fs = <256>;
+-		simple-audio-card,widgets = "Headphone", "Output 1",
+-					    "Headphone", "Output 2";
+-		simple-audio-card,routing = "Output 1", "LOUT1",
+-					    "Output 1", "ROUT1",
+-					    "Output 2", "LOUT2",
+-					    "Output 2", "ROUT2";
++		simple-audio-card,aux-devs = <&speaker_amp>;
++		/* Output 1 feeds the FM transmitter, output 2 the AUX socket. */
++		simple-audio-card,widgets = "Line", "FM Transmitter",
++					    "Headphone", "AUX",
++					    "Speaker", "Speaker";
++		simple-audio-card,routing = "FM Transmitter", "LOUT1",
++					    "FM Transmitter", "ROUT1",
++					    "AUX", "LOUT2",
++					    "AUX", "ROUT2",
++					    "Speaker Amp INL", "LOUT2",
++					    "Speaker Amp INR", "ROUT2",
++					    "Speaker", "Speaker Amp OUTL",
++					    "Speaker", "Speaker Amp OUTR";
++		simple-audio-card,pin-switches = "Speaker";
+ 
+ 		simple-audio-card,cpu {
+ 			sound-dai = <&i2s1>;
+@@ -94,6 +102,13 @@ simple-audio-card,codec {
+ 		};
+ 	};
+ 
++	speaker_amp: audio-amplifier {
++		compatible = "simple-audio-amplifier";
++		enable-gpios = <&r_pio 0 3 GPIO_ACTIVE_HIGH>; /* PL3 */
++		VCC-supply = <&reg_3v3>;
++		sound-name-prefix = "Speaker Amp";
++	};
++
+ 	wifi_pwrseq: pwrseq {
+ 		compatible = "mmc-pwrseq-simple";
+ 		reset-gpios = <&pio 2 9 GPIO_ACTIVE_LOW>; /* PC9 */
+@@ -102,7 +117,6 @@ wifi_pwrseq: pwrseq {
+ };
+ 
+ &codec {
+-	allwinner,pa-gpios = <&r_pio 0 3 GPIO_ACTIVE_HIGH>; /* PL3 */
+ 	status = "okay";
+ };
+ 

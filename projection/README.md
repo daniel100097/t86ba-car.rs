@@ -80,7 +80,7 @@ To try the real decoder, display and sound without a phone, install a mock build
 | Protocol, TLS, flow control | Mock phone, also as ARM code, and a Pixel 8 | Other phones |
 | H.264 headers and references | ffmpeg's trace of 280 slices, unit tests | |
 | Decoder and display | visl and vkms, cedrus on the display: bit-exact frames at 800x480 | Scaling and colours by eye, 1280x720 |
-| Sound, microphone | Loopback card, both cards play without errors | Nothing was heard yet |
+| Sound, microphone | Loopback card, ES8388 heard on the speaker and the AUX socket | Sound quality, latency |
 | Touch, exit gesture | virtio multitouch | GT911 |
 | Bluetooth | btvirt from BlueZ 5.82 | RTL8733BS, Android's reaction to the search |
 | Wired phones ([usb.rs](src/usb.rs)) | Descriptor parser only | **Everything else** |

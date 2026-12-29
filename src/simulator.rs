@@ -1,10 +1,12 @@
 //! Shows the interface in a window, or writes one page as a picture.
 //!
-//! `--demo` pretends that everything is connected, `--page=NAME` starts there
+//! `--demo` pretends that everything is connected, `--page=NAME` starts there,
+//! `--german` changes the language
 //! and `--ppm` writes the picture to standard output.
 use crate::clock::Clock;
 use crate::draw::{H, W};
 use crate::input::{ABS, ABS_X, ABS_Y, BTN_TOUCH, Event, KEY, SYN, Touch};
+use crate::language::{Both, Language};
 use crate::phone::Receiver;
 use crate::text::Name;
 use crate::ui::{Action, Page, Ui};
@@ -18,7 +20,8 @@ use std::{
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 fn demo(ui: &mut Ui) {
-    ui.volume = [Some(26), Some(30), Some(12)];
+    (ui.found.mixer, ui.found.transmitter) = (true, true);
+    ui.sound.transmit = true;
     ui.brightness = Some(8);
     ui.version = Name::new(b"demo");
     ui.phone.receiver = Receiver::Ready;
@@ -36,6 +39,7 @@ fn open(ui: &mut Ui, page: &str) -> Result<()> {
         "phone" => Page::Phone,
         "wifi" => Page::Wifi,
         "sound" => Page::Sound,
+        "radio" => Page::Radio,
         "display" => Page::Display,
         "system" => Page::System,
         "touch" => Page::Touch,
@@ -59,14 +63,17 @@ fn clock() -> Option<Clock> {
 /// Stands in for the device.
 fn act(ui: &mut Ui, action: Action) {
     match action {
-        Action::Volume(_) | Action::Light => {}
+        Action::Sound | Action::Light | Action::Language => {}
         Action::TogglePhone => {
             let next = ui.phone.connected.xor(ui.phone.selected);
             ui.phone.selected = next;
         }
         Action::Wifi(_) => {
             ui.wifi.cancel();
-            ui.wifi.status = b"Wi-Fi only works on the display";
+            ui.wifi.status = Both(
+                "Wi-Fi only works on the display",
+                "WLAN gibt es nur auf dem Display",
+            );
         }
         action => println!("The display would now do: {action:?}"),
     }
@@ -80,6 +87,7 @@ pub fn run() -> Result<()> {
         match (argument.as_str(), argument.strip_prefix("--page=")) {
             ("--demo", _) => demo(&mut ui),
             ("--ppm", _) => picture = true,
+            ("--german", _) => ui.language = Language::new(b"de", b""),
             (_, Some(page)) => open(&mut ui, page)?,
             _ => return Err(format!("unknown option {argument}").into()),
         }

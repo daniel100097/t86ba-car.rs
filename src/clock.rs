@@ -1,4 +1,5 @@
 //! Local time without a time zone database.
+use crate::language::{Both, Language};
 use crate::text::Line;
 
 /// Seconds east of Greenwich in winter. Summer time follows the rules of the
@@ -7,28 +8,28 @@ const ZONE: u32 = 3600;
 /// 2026. Before that, the clock has lost its time.
 const PLAUSIBLE: u32 = 1_767_225_600;
 
-const DAYS: [&[u8]; 7] = [
-    b"Thursday",
-    b"Friday",
-    b"Saturday",
-    b"Sunday",
-    b"Monday",
-    b"Tuesday",
-    b"Wednesday",
+const DAYS: [Both; 7] = [
+    Both("Thursday", "Donnerstag"),
+    Both("Friday", "Freitag"),
+    Both("Saturday", "Samstag"),
+    Both("Sunday", "Sonntag"),
+    Both("Monday", "Montag"),
+    Both("Tuesday", "Dienstag"),
+    Both("Wednesday", "Mittwoch"),
 ];
-const MONTHS: [&[u8]; 12] = [
-    b"March",
-    b"April",
-    b"May",
-    b"June",
-    b"July",
-    b"August",
-    b"September",
-    b"October",
-    b"November",
-    b"December",
-    b"January",
-    b"February",
+const MONTHS: [Both; 12] = [
+    Both("March", "März"),
+    Both("April", "April"),
+    Both("May", "Mai"),
+    Both("June", "Juni"),
+    Both("July", "Juli"),
+    Both("August", "August"),
+    Both("September", "September"),
+    Both("October", "Oktober"),
+    Both("November", "November"),
+    Both("December", "Dezember"),
+    Both("January", "Januar"),
+    Both("February", "Februar"),
 ];
 
 /// To the minute, which is all the start page shows.
@@ -86,15 +87,17 @@ impl Clock {
         line
     }
 
-    pub fn date(self) -> Line {
+    pub fn date(self, language: Language) -> Line {
         let (_, month, day) = date(self.days);
-        let name = |names: &[&'static [u8]], i: u32| {
+        let name = |names: &[Both], i: u32| {
             let name = usize::try_from(i).ok().and_then(|i| names.get(i));
-            name.copied().unwrap_or_default()
+            language.of(name.copied().unwrap_or_default())
         };
         let mut line = Line::default();
         line.add(name(&DAYS, self.days % 7)).add(b", ");
-        line.number(day + 1).add(b" ").add(name(&MONTHS, month));
+        line.number(day + 1);
+        line.add(language.of(Both(" ", ". ")));
+        line.add(name(&MONTHS, month));
         line
     }
 }
@@ -117,8 +120,11 @@ mod tests {
         ] {
             let clock = Clock::new(unix).unwrap();
             assert_eq!(clock.time().bytes(), time.as_bytes(), "{unix}");
-            assert_eq!(clock.date().bytes(), date.as_bytes(), "{unix}");
+            let shown = clock.date(Language::English);
+            assert_eq!(shown.bytes(), date.as_bytes(), "{unix}");
         }
+        let march = Clock::new(1_774_746_000).unwrap().date(Language::German);
+        assert_eq!(march.bytes(), "Sonntag, 29. März".as_bytes());
         assert_eq!(Clock::new(0), None);
         assert_eq!(Clock::new(u32::MAX), None);
     }

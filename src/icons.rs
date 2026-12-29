@@ -42,6 +42,18 @@ pub fn sound(c: &mut Canvas<'_>, x: i32, y: i32, colour: Color) {
     }
 }
 
+/// An antenna with waves on both sides.
+pub fn radio(c: &mut Canvas<'_>, x: i32, y: i32, colour: Color) {
+    c.line((x, y - 4), (x, y + 15), 1, colour);
+    c.dot(x, y - 5, 3, colour);
+    for (near, far, high) in [(7, 10, 6), (12, 17, 11)] {
+        for side in [-1, 1] {
+            let wave = [(near, -high), (far, 0), (near, high)].map(|(x, y)| (x * side, y));
+            c.path(x, y - 5, &wave, 1, colour);
+        }
+    }
+}
+
 pub fn sun(c: &mut Canvas<'_>, x: i32, y: i32, colour: Color) {
     c.dot(x, y, 7, colour);
     for (dx, dy) in [(0, 14), (10, 10), (14, 0), (10, -10)] {

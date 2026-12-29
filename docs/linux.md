@@ -1,6 +1,6 @@
 # Linux on the T86BA
 
-Linux 6.18.71 with 19 patches in [os/patches](../os/patches). 6.18 is the current long-term kernel. Mainline has no support for this chip, so the clock, pin and codec drivers build on earlier work by Icenowy Zheng and the [y623-mainline](https://github.com/k0tletki/y623-mainline) project. The DSI host, panel, PWM, R_PIO, video engine and board support are ours. The [Wi-Fi and Bluetooth notes](../os/radio/README.md) cover the radio.
+Linux 6.18.71 with 22 patches in [os/patches](../os/patches). 6.18 is the current long-term kernel. Mainline has no support for this chip, so the clock, pin and codec drivers build on earlier work by Icenowy Zheng and the [y623-mainline](https://github.com/k0tletki/y623-mainline) project. The DSI host, panel, PWM, R_PIO, video engine and board support are ours. The [Wi-Fi and Bluetooth notes](../os/radio/README.md) cover the radio.
 
 ## Boot chain
 
@@ -139,8 +139,8 @@ A system that does not start three times is replaced by the previous one. If nei
 | Display, touch, backlight | Works, confirmed on the display. 50 Hz as on the stock system. |
 | Wi-Fi | Client tested with WPA2 on 5 GHz. The access point for phones runs on 5 GHz channel 36, or on the channel of the connected network. A Pixel 8 uses it for Android Auto. The country in `/etc/car-country` is needed for 5 GHz. |
 | Bluetooth | The adapter and the pairing service start. Paired with a Pixel 8. |
-| Audio | Both cards play without errors, but the test sound was not audible. Not solved yet. |
+| Audio | The speaker and the AUX socket play, confirmed by ear. The FM transmitter gets the sound and reports that it transmits. |
 | Video decoder | Decodes H.264 in hardware. Frames of an 800 × 480 test stream at 30 fps matched a software decoder byte for byte, shown through an NV12 plane. |
 | Updates | Update over Wi-Fi, automatic restart and fallback from a crashing and from an unhealthy system were tested on the display. |
 | USB | Device mode only. Host mode for wired phones is not set up. |
-| FM transmitter, infrared, SD card | Detected or wired in the device tree, untested |
+| Infrared, SD card | Detected or wired in the device tree, untested |

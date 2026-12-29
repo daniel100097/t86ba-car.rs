@@ -67,6 +67,7 @@ impl View<'_> {
             Look::Primary => (MINT, BASE),
             Look::Plain => (BUTTON, WHITE),
         };
+        debug_assert!(BODY.width(label) <= a.w - 20, "{}", label.escape_ascii());
         self.draw(|c| {
             c.pill(a.x, a.y, a.w, a.h, back);
             c.center(&BODY, a.x + a.w / 2, a.y + a.h / 2 + 9, label, front);

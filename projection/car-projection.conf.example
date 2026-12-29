@@ -18,9 +18,9 @@ interface = wlan1
 #fps = 60
 #dpi = 160
 
-# ALSA cards by name, optionally with a device number, or none. Sound plays on
-# all of them, the launcher sets the level of each.
-#speaker = ES8388 + V831 Audio Codec
+# ALSA card by name, optionally with a device number, or none. More cards after
+# a + play the same sound. The launcher sets the levels.
+#speaker = ES8388
 #microphone = none
 
 # Lifts the phone's restrictions for drivers. Only set this if it is true.

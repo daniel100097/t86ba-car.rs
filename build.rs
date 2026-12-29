@@ -59,9 +59,9 @@ fn main() -> Result<()> {
     let mut font = FontRef::try_from_slice(include_bytes!("assets/Outfit.ttf"))?;
     // Each entry is [offset (u32), left, top, width, height, advance].
     for (name, em, weight, range) in [
-        ("body", 26., 510., b' '..=b'~'),
-        ("small", 19., 490., b' '..=b'~'),
-        ("title", 46., 560., b' '..=b'~'),
+        ("body", 26., 510., b' '..=u8::MAX),
+        ("small", 19., 490., b' '..=u8::MAX),
+        ("title", 46., 560., b' '..=u8::MAX),
         ("timer", 112., 490., b'0'..=b':'),
     ] {
         if !font.set_variation(b"wght", weight) {
@@ -72,9 +72,14 @@ fn main() -> Result<()> {
         let mut table = Vec::new();
         let mut opacity = Vec::new();
         for code in range {
+            table.extend(u32::try_from(opacity.len())?.to_le_bytes());
+            // Latin-1, whose control characters have no shape
+            if char::from(code).is_control() {
+                table.extend([0; 5]);
+                continue;
+            }
             let glyph = scaled.scaled_glyph(code.into());
             let advance = byte(scaled.h_advance(glyph.id).round())?;
-            table.extend(u32::try_from(opacity.len())?.to_le_bytes());
             let Some(shape) = scaled.outline_glyph(glyph) else {
                 table.extend([0, 0, 0, 0, advance]);
                 continue;

@@ -49,7 +49,9 @@ impl Page {
         } else {
             c.text(&TITLE, LEFT - 2, 218, title.as_bytes(), WHITE);
         }
-        for (y, line) in (278..).step_by(38).zip(lines) {
+        // One sentence per line stays off the bright part of the picture.
+        let sentences = lines.flat_map(|line| line.split_inclusive(". "));
+        for (y, line) in (278..).step_by(38).zip(sentences) {
             c.text(&BODY, LEFT, y, line.as_bytes(), SOFT);
         }
         for (i, (name, (x, width))) in self.buttons.iter().zip(BUTTONS).enumerate() {
@@ -112,6 +114,7 @@ mod tests {
             return;
         };
         for (name, page) in crate::receiver::example_pages() {
+            let page = crate::german::translate(page, crate::language::Language::German);
             let mut picture = vec![0; W * H];
             page.paint(&mut Canvas(&mut picture));
             let mut file = format!("P6\n{W} {H}\n255\n").into_bytes();

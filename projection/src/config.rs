@@ -70,7 +70,7 @@ impl Default for Config {
             hd: true,
             fps60: true,
             dpi: 0,
-            speakers: vec![Pcm::card("ES8388"), Pcm::card("V831 Audio Codec")],
+            speakers: vec![Pcm::card("ES8388")],
             microphone: None,
             parked: false,
             night: false,

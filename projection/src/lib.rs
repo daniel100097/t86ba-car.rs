@@ -15,8 +15,12 @@ mod draw;
 pub mod drm;
 pub mod font;
 pub mod frame;
+mod german;
 pub mod h264;
 pub mod ioctl;
+#[path = "../../src/language.rs"]
+#[expect(dead_code, reason = "the launcher has its texts in pairs")]
+mod language;
 pub mod net;
 mod number;
 pub mod receiver;

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: car-rs <car-rs@localhost>
 Date: Mon, 28 Dec 2026 21:46:04 +0100
-Subject: [PATCH 16/19] ASoC sunxi add V831 codec
+Subject: [PATCH 16/22] ASoC sunxi add V831 codec
 
 From https://github.com/k0tletki/y623-mainline
 ---

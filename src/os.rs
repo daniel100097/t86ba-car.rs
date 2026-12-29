@@ -83,9 +83,9 @@ impl File {
 
     /// # Safety
     /// The request must take a number and not a pointer.
-    pub unsafe fn command(&self, request: u32, number: i32) {
+    pub unsafe fn command(&self, request: u32, number: i32) -> bool {
         // SAFETY: the caller vouches for the request.
-        unsafe { libc::ioctl(self.0, request.cast_signed(), number) };
+        unsafe { libc::ioctl(self.0, request.cast_signed(), number) >= 0 }
     }
 
     /// Maps `len` bytes of a device for the rest of the program's life.

@@ -7,7 +7,8 @@ Found since, on Linux 6.18:
 - The SoC reports the V831 id but has the V833's extra pins (PC6 to PC11, PD22, PE20, PE21, PH15) and 128 MiB of external DDR3.
 - No power management chip answers on I²C. The rails are fixed, and the CPU runs at 1008 MHz as before. PE21, "power hold" in the factory tree, is driven low.
 - I²C0 has the ES8388 at 0x10. I²C3 has the touch controller at 0x5d and a QN8027 FM transmitter at 0x2c. The accelerometer listed in the factory tree does not answer. There is no camera.
-- The ES8388 is on I2S1 (PD10 to PD13, PD17) with the clocks from the SoC. PL3 switches the speaker amplifier.
+- The ES8388 is on I2S1 (PD10 to PD13, PD17) with the clocks from the SoC. Its output 2 goes to the AUX socket and to the amplifier of the built-in speaker, which PL3 switches on. Its output 1 is the input of the FM transmitter. The chip starts muted, `PCM Volume` has to go up first. Nothing audible is connected to the codec in the SoC.
+- The QN8027 FM transmitter runs from a 24 MHz crystal. [src/fm.rs](../src/fm.rs) starts it the way the factory's driver does. Register 7 shows the peak level at its input, which is how the wiring was found.
 - Wi-Fi: SDIO on PG0 to PG5, enable PC9. Bluetooth: UART2 on PH5 to PH8, three-wire H5, enable PH0.
 - Panel reset is PH15, active low. The panel answers DCS reads. The DSI block is Allwinner's 28 nm generation with its own D-PHY, which mainline did not support.
 - USB interrupts are SPI 64 (OTG), 65 (EHCI) and 66 (OHCI).

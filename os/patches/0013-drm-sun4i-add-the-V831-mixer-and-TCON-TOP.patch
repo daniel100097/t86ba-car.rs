@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: car-rs <car-rs@localhost>
 Date: Mon, 28 Dec 2026 21:41:14 +0100
-Subject: [PATCH 13/19] drm/sun4i: add the V831 mixer and TCON TOP
+Subject: [PATCH 13/22] drm/sun4i: add the V831 mixer and TCON TOP
 
 Also defer when the bridge behind the TCON has not probed yet, instead of
 disabling the output.

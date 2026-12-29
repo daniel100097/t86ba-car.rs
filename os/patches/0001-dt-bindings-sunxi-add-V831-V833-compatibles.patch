@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: car-rs <car-rs@localhost>
 Date: Mon, 28 Dec 2026 21:11:01 +0100
-Subject: [PATCH 01/19] dt bindings sunxi add V831 V833 compatibles
+Subject: [PATCH 01/22] dt bindings sunxi add V831 V833 compatibles
 
 From https://github.com/k0tletki/y623-mainline
 Original RFC by Icenowy Zheng <icenowy@aosc.io>

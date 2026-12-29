@@ -1,14 +1,18 @@
 //! What the pages show and set on the display. Slow work runs in programs of
 //! its own, so that touch always answers.
+use crate::fm::Transmitter;
+use crate::language::{Both, Language};
 use crate::os::{self, Child, File};
 use crate::phone::{Phone, Receiver};
+use crate::sound::{Output, Sound};
 use crate::text::{Line, Name};
-use crate::ui::{OUTPUTS, Output, Ui};
+use crate::ui::Ui;
 use crate::wifi::{Job, saved_name};
 use core::ffi::CStr;
 
-const VOLUME: &CStr = c"/etc/car-volume";
+const SOUND: &CStr = c"/etc/car-sound";
 const BRIGHTNESS: &CStr = c"/etc/car-brightness";
+const LANGUAGE: &CStr = c"/etc/car-language";
 const PHONE: &CStr = c"/etc/car-phone";
 const PROFILE: &CStr = c"/etc/car-wifi.conf";
 const DIRECTORY: &CStr = c"/tmp/car-net";
@@ -62,6 +66,7 @@ mod alsa {
     }
 
     pub const MIXER: u32 = 2;
+    pub const BOOLEAN: u32 = 1;
     pub const INTEGER: u32 = 2;
     pub const INFO: u32 = 0xc110_5511;
     pub const READ: u32 = 0xc2c8_5512;
@@ -70,8 +75,39 @@ mod alsa {
     const _: () = assert!(size_of::<Info>() == 0x110 && size_of::<Value>() == 0x2c8);
 }
 
-/// Reads an output's level, after setting it if there is a new one.
-pub fn volume(output: &Output, new: Option<u8>) -> Option<u8> {
+/// A control of the sound chip.
+pub struct Control {
+    name: &'static [u8],
+    kind: u32,
+    channels: u32,
+    max: u8,
+}
+
+const fn level(name: &'static [u8], max: u8) -> Control {
+    Control {
+        name,
+        kind: alsa::INTEGER,
+        channels: 2,
+        max,
+    }
+}
+
+/// The speaker and the AUX socket.
+pub const MAIN: Control = level(b"Output 2 Playback Volume", 36);
+/// The FM transmitter.
+pub const RADIO: Control = level(b"Output 1 Playback Volume", 36);
+/// In front of both. The chip starts with it at zero, which is silence.
+const DIGITAL: Control = level(b"PCM Volume", 192);
+/// The amplifier of the built-in speaker.
+pub const SPEAKER: Control = Control {
+    name: b"Speaker Switch",
+    kind: alsa::BOOLEAN,
+    channels: 1,
+    max: 1,
+};
+
+/// Reads a control, after setting it if there is a new value.
+pub fn mixer(control: &Control, new: Option<u8>) -> Option<u8> {
     let mut id = alsa::Id {
         number: 0,
         interface: alsa::MIXER,
@@ -80,8 +116,8 @@ pub fn volume(output: &Output, new: Option<u8>) -> Option<u8> {
         name: [0; 44],
         index: 0,
     };
-    let name = id.name.get_mut(..output.control.len())?;
-    name.copy_from_slice(output.control);
+    let name = id.name.get_mut(..control.name.len())?;
+    name.copy_from_slice(control.name);
     // The order of the cards depends on which one starts first.
     let cards = [
         c"/dev/snd/controlC0",
@@ -105,14 +141,14 @@ pub fn volume(output: &Output, new: Option<u8>) -> Option<u8> {
             };
             // SAFETY: `Info` is the structure of this request.
             let found = unsafe { card.control(alsa::INFO, &mut info) };
-            let expected = (alsa::INTEGER, output.channels, 0, u32::from(output.max));
+            let expected = (control.kind, control.channels, 0, control.max.into());
             found && (info.kind, info.count, info.min, info.max) == expected
         })?;
     let mut value = alsa::Value {
         id,
         indirect: 0,
         padding: 0,
-        levels: [new.unwrap_or(0).min(output.max).into(); 128],
+        levels: [new.unwrap_or(0).min(control.max).into(); 128],
         rest: [0; 128],
     };
     // SAFETY: `Value` is the structure of this request.
@@ -124,7 +160,7 @@ pub fn volume(output: &Output, new: Option<u8>) -> Option<u8> {
         return None;
     }
     let [level, ..] = value.levels;
-    u8::try_from(level).ok().filter(|&n| n <= output.max)
+    u8::try_from(level).ok().filter(|&n| n <= control.max)
 }
 
 /// The address of the Wi-Fi client while it is connected.
@@ -177,6 +213,7 @@ pub struct Backend {
     /// Asks the Bluetooth daemon for phones.
     question: Option<Child>,
     chime: Option<Child>,
+    transmitter: Option<Transmitter>,
     /// Seconds until the saved network is joined.
     reconnect: Option<u8>,
     /// Levels changed, and when that was.
@@ -185,13 +222,11 @@ pub struct Backend {
 
 impl Backend {
     pub fn init(&mut self, ui: &mut Ui) {
-        let mut saved = [0; 4];
-        let saved = os::read(VOLUME, &mut saved);
-        for (i, (level, output)) in ui.volume.iter_mut().zip(&OUTPUTS).enumerate() {
-            // The sound cards forget their levels without power.
-            let known = saved.get(i).filter(|&&n| n <= output.max);
-            *level = volume(output, Some(*known.unwrap_or(&output.preset)));
-        }
+        // The sound chip and the transmitter forget everything without power.
+        ui.sound = Sound::from_bytes(os::read(SOUND, &mut [0; 8])).unwrap_or_default();
+        ui.found.mixer = mixer(&DIGITAL, Some(DIGITAL.max)).is_some();
+        self.transmitter = Transmitter::find();
+        self.apply(ui);
         if os::exists(BACKLIGHT) {
             let mut saved = [0; 1];
             let saved = os::read(BRIGHTNESS, &mut saved).first().copied();
@@ -200,6 +235,9 @@ impl Backend {
         }
         let mut text = [0; 32];
         ui.version = Name::new(os::read(c"/usr/lib/car/version", &mut text).trim_ascii());
+        let country = &mut [0; 4];
+        let country = os::read(c"/etc/car-country", country);
+        ui.language = Language::new(os::read(LANGUAGE, &mut [0; 4]), country);
         ui.phone.selected = Phone::address(os::read(PHONE, &mut [0; 18]));
         Self::refresh(ui);
         // One radio: when a phone may start Android Auto by itself, it goes
@@ -264,11 +302,33 @@ impl Backend {
         false
     }
 
-    pub fn volume(&mut self, ui: &mut Ui, output: usize, now: u32) {
-        if let (Some(level), Some(output)) = (ui.volume.get_mut(output), OUTPUTS.get(output)) {
-            *level = volume(output, *level);
-            self.unsaved = Some(now);
+    /// Keeps the language, for Android Auto's pages as well.
+    pub fn language(ui: &Ui) {
+        let mut codes = Language::CODES.into_iter();
+        if let Some((code, _)) = codes.find(|(_, language)| *language == ui.language) {
+            os::replace(LANGUAGE, c"/etc/car-language.next", code);
         }
+    }
+
+    /// Takes over the sound settings.
+    pub fn sound(&mut self, ui: &mut Ui, now: u32) {
+        self.apply(ui);
+        self.unsaved = Some(now);
+    }
+
+    fn apply(&mut self, ui: &mut Ui) {
+        // Both outputs carry the same sound, so a test silences the other one.
+        let level = |output, level| match ui.chime {
+            Some(playing) if playing != output => 0,
+            _ => level,
+        };
+        let main = level(Output::Main, ui.sound.main);
+        mixer(&MAIN, Some(main));
+        mixer(&RADIO, Some(level(Output::Radio, ui.sound.radio)));
+        // The amplifier hisses even without sound.
+        mixer(&SPEAKER, Some(u8::from(ui.sound.speaker && main > 0)));
+        let transmitter = self.transmitter.as_mut();
+        ui.found.transmitter = transmitter.is_some_and(|t| t.apply(ui.sound));
     }
 
     pub fn brightness(&mut self, ui: &Ui, now: u32) {
@@ -288,14 +348,9 @@ impl Backend {
     /// Writes changed levels. Later than each change, to spare the flash.
     fn save(&mut self, ui: &Ui) {
         self.unsaved = None;
-        let mut saved = [0; 4];
-        let saved = os::read(VOLUME, &mut saved);
-        let mut text = Line::default();
-        for (i, (level, output)) in ui.volume.iter().zip(&OUTPUTS).enumerate() {
-            text.add(&[level.or(saved.get(i).copied()).unwrap_or(output.preset)]);
-        }
-        if text.bytes() != saved {
-            os::replace(VOLUME, c"/etc/car-volume.next", text.bytes());
+        let sound = ui.sound.to_bytes();
+        if os::read(SOUND, &mut [0; 8]) != sound {
+            os::replace(SOUND, c"/etc/car-sound.next", &sound);
         }
         if let Some(level) = ui.brightness
             && os::read(BRIGHTNESS, &mut [0; 2]) != [level]
@@ -305,18 +360,12 @@ impl Backend {
     }
 
     /// Plays the test sound on one output.
-    pub fn chime(&mut self, ui: &mut Ui, output: usize) {
-        let Some(this) = OUTPUTS.get(output).filter(|_| self.chime.is_none()) else {
-            return;
-        };
-        // Outputs of one card carry the same sound, so silence the others.
-        for (i, other) in OUTPUTS.iter().enumerate() {
-            if i != output && other.card == this.card {
-                volume(other, Some(0));
-            }
+    pub fn chime(&mut self, ui: &mut Ui, output: Output) {
+        if self.chime.is_none() {
+            ui.chime = Some(output);
+            self.apply(ui);
+            self.chime = Child::start([PROJECTION, c"chime", c"ES8388"]);
         }
-        self.chime = Child::start([PROJECTION, c"chime", this.card]);
-        ui.chime = Some(output);
     }
 
     fn chime_ended(&mut self, ui: &mut Ui) -> bool {
@@ -325,9 +374,7 @@ impl Backend {
         }
         self.chime = None;
         ui.chime = None;
-        for (level, output) in ui.volume.iter().zip(&OUTPUTS) {
-            volume(output, *level);
-        }
+        self.apply(ui);
         true
     }
 
@@ -390,11 +437,11 @@ impl Backend {
         self.job = if ready { start(job) } else { None }.map(|child| (child, job));
         ui.wifi.busy = self.job.is_some();
         ui.wifi.status = match job {
-            _ if !ui.wifi.busy => b"Wi-Fi does not start",
-            Job::Scan => b"Looking for networks",
-            Job::Disconnect => b"Disconnecting",
-            Job::OpenSsh | Job::CloseSsh => b"One moment",
-            Job::Join | Job::Reconnect => b"Connecting",
+            _ if !ui.wifi.busy => Both("Wi-Fi does not start", "WLAN startet nicht"),
+            Job::Scan => Both("Looking for networks", "Suche nach Netzwerken"),
+            Job::Disconnect => Both("Disconnecting", "Wird getrennt"),
+            Job::OpenSsh | Job::CloseSsh => Both("One moment", "Einen Moment"),
+            Job::Join | Job::Reconnect => Both("Connecting", "Wird verbunden"),
         };
     }
 
@@ -409,19 +456,25 @@ impl Backend {
         ui.wifi.busy = false;
         Self::refresh(ui);
         ui.wifi.status = match job {
-            _ if !success => b"That did not work. Check signal and password.",
+            _ if !success => Both(
+                "That did not work. Check signal and password.",
+                "Das hat nicht geklappt. Empfang und Passwort prüfen.",
+            ),
             Job::Scan => {
                 let mut names = [0; 4096];
                 ui.wifi
                     .results(os::read(c"/tmp/car-net/networks", &mut names));
                 if ui.wifi.is_empty() {
-                    b"No WPA2 networks found"
+                    Both("No WPA2 networks found", "Keine WPA2-Netzwerke gefunden")
                 } else {
-                    b"Choose a network to join"
+                    Both("Choose a network to join", "Wähle ein Netzwerk aus")
                 }
             }
-            Job::Disconnect => b"Disconnected until the next start",
-            _ => b"",
+            Job::Disconnect => Both(
+                "Disconnected until the next start",
+                "Getrennt bis zum nächsten Start",
+            ),
+            _ => Both::default(),
         };
         true
     }
