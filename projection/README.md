@@ -10,7 +10,7 @@ An Android Auto head unit for the T86BA display on Linux 6.18: one static ARM pr
 | `car-projection bluetooth` | Runs from boot. Pairs phones, advertises Android Auto, looks for known phones and sends them to the Wi-Fi network. |
 | `car-projection phones` | Prints the address of the phone that is ready to project, one per line. For starting automatically. |
 | `car-projection chime CARD` | Plays three notes on one sound card. The launcher's Sound page uses it. |
-| `car-projection update` | Prints the number of the latest [release](../docs/linux.md#releases) if it is newer than this system. |
+| `car-projection update` | Prints the version of the latest [release](../docs/linux.md#releases) if it is newer than this system. |
 | `car-projection update install` | Installs it and prints the progress in percent. |
 
 Three fingers held for 0.7 seconds return to the launcher. So does "exit" on the phone's screen, and two minutes without a phone.

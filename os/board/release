@@ -1,10 +1,10 @@
 #!/bin/sh
-# Build and test release NUMBER. Displays offer it once the two files in
-# target/updates are attached to a GitHub release named vNUMBER. For releases of
+# Build and test release VERSION, such as 0.2. Displays offer it once the two files in
+# target/updates are attached to a GitHub release named vVERSION. For releases of
 # your own, change the address in projection/src/update.rs.
 set -eu
 cd "$(dirname "$0")/../.."
-case "${1:-}" in ""|0*|*[!0-9]*) echo "usage: $0 NUMBER" >&2; exit 2 ;; esac
+echo "${1:-}" | grep -Eqx '[0-9]+\.[0-9]+' || { echo "usage: $0 VERSION, such as 0.2" >&2; exit 2; }
 out=target/updates
 [ -z "$(git status --porcelain)" ] || { echo "Commit first" >&2; exit 1; }
 

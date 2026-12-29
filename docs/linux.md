@@ -109,10 +109,10 @@ Commit kernel changes on top of the patches and run `os/board/export-patches`. T
 ## Releases
 
 ```sh
-./os/board/release 2    # build and test version 2 in target/updates
+./os/board/release 0.2    # build and test version 0.2 in target/updates
 ```
 
-Attached to a [GitHub release](https://github.com/daniel100097/t86ba-car.rs/releases) with the tag `v2`, the two files reach every display that runs an older version:
+Attached to a [GitHub release](https://github.com/daniel100097/t86ba-car.rs/releases) with the tag `v0.2`, the two files reach every display that runs an older version:
 
 | File | Content |
 | --- | --- |
@@ -123,7 +123,7 @@ Attached to a [GitHub release](https://github.com/daniel100097/t86ba-car.rs/rele
 
 Updates are not signed, so a display trusts whoever can publish releases here.
 
-A build between releases, such as `v2-3-g1234567`, counts as version 2. Without any tag it counts as older than every release.
+A build between releases, such as `v0.2-3-g1234567`, counts as version 0.2. Without any tag it counts as older than every release.
 
 ## Debug on the display
 

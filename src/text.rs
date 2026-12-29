@@ -47,7 +47,7 @@ impl Line {
 }
 
 /// Printable ASCII of up to 32 characters: a network, an address or a version.
-#[derive(Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Name([u8; 32]);
 
 impl Name {

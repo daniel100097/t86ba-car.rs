@@ -10,7 +10,7 @@ usage: car-projection            show Android Auto until it ends
        car-projection bluetooth  serve Bluetooth in the background
        car-projection phones     print the phone that is ready, if any
        car-projection chime CARD play three notes on a sound card
-       car-projection update     print the number of a newer system, if any
+       car-projection update     print the version of a newer system, if any
        car-projection update install
 
 The configuration is /etc/car-projection.conf.";

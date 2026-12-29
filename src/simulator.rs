@@ -44,7 +44,7 @@ fn open(ui: &mut Ui, page: &str) -> Result<()> {
         "display" => Page::Display,
         "system" => Page::System,
         "update" => {
-            ui.release = Release::found(b"2");
+            ui.release = Release::found(b"0.2");
             Page::Update
         }
         "installing" => {

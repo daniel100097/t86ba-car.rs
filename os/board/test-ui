@@ -32,7 +32,7 @@ options = "console=ttyAMA0 video=Virtual-1:1024x600@60 panic=-1"
 
 
 def offer():
-    """Serves the image as release 7 and prepares a disk for a display with release 6."""
+    """Serves the image as release 0.7 and prepares a disk for a display with release 0.6."""
     files = root / "projection/tests/data"
     key, *certificates = (files / "server-ec.pem").read_text().replace(
         "-----BEGIN CERT", "\0-----BEGIN CERT").split("\0")
@@ -40,11 +40,11 @@ def offer():
     for directory in (www, disk):
         shutil.rmtree(directory, ignore_errors=True)
     (www / "releases/latest/download").mkdir(parents=True)
-    (www / "releases/download/v7").mkdir(parents=True)
+    (www / "releases/download/v0.7").mkdir(parents=True)
     disk.mkdir()
     image = (root / "target/t86ba/system.img").read_bytes()
-    (www / "releases/download/v7/system.img").write_bytes(image)
-    (www / "releases/latest/download/update.txt").write_text(f"t86ba 7 {len(image)}\n")
+    (www / "releases/download/v0.7/system.img").write_bytes(image)
+    (www / "releases/latest/download/update.txt").write_text(f"t86ba 0.7 {len(image)}\n")
     (out / "server.pem").write_text(key + certificates[0])
 
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -58,7 +58,7 @@ def offer():
     receiver = "target/projection-mock/armv7-unknown-linux-musleabihf/release/car-projection"
     shutil.copy(root / receiver, disk)
     (disk / "root.pem").write_text(certificates[1])
-    (disk / "version").write_text("v6\n")
+    (disk / "version").write_text("v0.6\n")
     # init runs this. The first slot counts as the running one.
     (disk / "run").write_text(f"""#!/bin/sh
 ip link set eth0 name wlan0

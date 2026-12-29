@@ -358,9 +358,9 @@ mod tests {
             profile.bytes(),
             b"network={\n ssid=412442\n psk=\"a$# \"123\"\n key_mgmt=WPA-PSK\n}\n"
         );
-        assert!(saved_name(profile.bytes()) == Some(name));
+        assert_eq!(saved_name(profile.bytes()), Some(name));
         let quoted = b"network={\n\tssid=\"Some \"net\"\n\tpsk=x\n}";
-        assert!(saved_name(quoted) == Name::new(b"Some \"net"));
+        assert_eq!(saved_name(quoted), Name::new(b"Some \"net"));
         for bad in [&b""[..], b"ssid=4", b"ssid=zz", b"ssid=\"x", b"ssid=0a"] {
             assert!(saved_name(bad).is_none());
         }

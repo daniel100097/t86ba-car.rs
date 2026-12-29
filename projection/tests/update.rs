@@ -15,7 +15,7 @@ use std::{
     sync::Arc,
     thread,
 };
-use update::Source;
+use update::{Source, Version};
 
 /// Private key and certificate of the server, then the root.
 const EC: &[u8] = include_bytes!("data/server-ec.pem");
@@ -88,12 +88,12 @@ fn image() -> Vec<u8> {
 }
 
 fn description() -> String {
-    format!("t86ba 7 {}\n", image().len())
+    format!("t86ba 0.7 {}\n", image().len())
 }
 
 const LATEST: &str = "/releases/latest/download/update.txt";
-const FILE: &str = "/releases/download/v7/update.txt";
-const IMAGE: &str = "/releases/download/v7/system.img";
+const FILE: &str = "/releases/download/v0.7/update.txt";
+const IMAGE: &str = "/releases/download/v0.7/system.img";
 
 /// Redirects like GitHub does.
 fn release(text: String, image: Vec<u8>) -> Answers {
@@ -111,7 +111,7 @@ fn fetches_a_release() {
     for pem in [EC, RSA] {
         let source = serve(pem, release(description(), image()));
         let latest = source.latest().unwrap();
-        assert_eq!(latest.number, 7);
+        assert_eq!(latest.version, Version(0, 7));
         let mut arrived = 0;
         let found = source.image(&latest, |n| {
             assert!(n > arrived);
@@ -126,8 +126,8 @@ fn fetches_a_release() {
 fn refuses_descriptions_that_make_no_sense() {
     let texts = [
         (description().replace("t86ba", "other"), "another display"),
-        (description().replace(" 7 ", " x "), "invalid digit"),
-        ("t86ba 7".into(), "invalid"),
+        (description().replace("0.7", "7"), "invalid"),
+        ("t86ba 0.7".into(), "invalid"),
         (String::new(), "invalid"),
     ];
     for (text, expected) in texts {

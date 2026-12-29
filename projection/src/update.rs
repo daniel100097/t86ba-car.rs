@@ -4,7 +4,7 @@
 //! checks the image and writes it into the slot that is not running.
 use crate::{Result, bad, https::Client};
 use std::{
-    fs,
+    fmt, fs,
     io::{BufReader, Read, Write},
     process::{Command, Stdio},
 };
@@ -23,32 +23,50 @@ pub struct Source {
     pub releases: String,
 }
 
+/// Such as 0.3. Compares by number, so 0.10 comes after 0.9.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Version(pub u32, pub u32);
+
+impl Version {
+    fn parse(text: &str) -> Option<Self> {
+        let (major, minor) = text.split_once('.')?;
+        Some(Self(major.parse().ok()?, minor.parse().ok()?))
+    }
+
+    /// The release that a build such as "v0.3" or "v0.3-2-g1234567" is based on.
+    /// 0.0 comes before every release.
+    fn of_build(text: &str) -> Self {
+        let text = text.trim().strip_prefix('v').unwrap_or_default();
+        let release = text.split('-').next().and_then(Self::parse);
+        release.unwrap_or(Self(0, 0))
+    }
+}
+
+impl fmt::Display for Version {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}", self.0, self.1)
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Release {
-    pub number: u32,
+    pub version: Version,
     size: usize,
 }
 
-/// The release that a version such as "v3" or "v3-2-g1234567" builds on. Zero
-/// comes before every release.
-fn number(version: &str) -> u32 {
-    let digits = version.trim().strip_prefix('v').unwrap_or_default();
-    let digits = digits.split('-').next().unwrap_or_default();
-    digits.parse().unwrap_or(0)
-}
-
 impl Release {
-    /// Takes `BOARD NUMBER SIZE`.
+    /// Takes `BOARD VERSION SIZE`.
     fn parse(line: &str) -> Result<Self> {
-        let [board, number, size] = line.split_whitespace().collect::<Vec<_>>()[..] else {
-            return Err(bad("the release description is invalid"));
+        let invalid = || bad("the release description is invalid");
+        let [board, version, size] = line.split_whitespace().collect::<Vec<_>>()[..] else {
+            return Err(invalid());
         };
         if board != BOARD {
             return Err(bad("the release is for another display"));
         }
         Ok(Self {
-            number: number.parse().map_err(bad)?,
-            size: size.parse().map_err(bad)?,
+            version: Version::parse(version).ok_or_else(invalid)?,
+            size: size.parse().map_err(|_| invalid())?,
         })
     }
 }
@@ -75,7 +93,7 @@ impl Source {
         if release.size > LARGEST {
             return Err(bad("the release is too large"));
         }
-        let url = format!("{}/download/v{}/system.img", self.releases, release.number);
+        let url = format!("{}/download/v{}/system.img", self.releases, release.version);
         let mut reader = self.client.get(&url)?;
         let mut image = Vec::with_capacity(release.size);
         let mut part = [0; 0x4000];
@@ -126,14 +144,14 @@ pub fn write(image: &[u8], mut program: Command, mut written: impl FnMut(usize))
 
 fn newer(source: &Source) -> Result<Option<Release>> {
     let release = source.latest()?;
-    let running = number(&fs::read_to_string(RUNNING)?);
-    Ok((release.number > running).then_some(release))
+    let running = Version::of_build(&fs::read_to_string(RUNNING)?);
+    Ok((release.version > running).then_some(release))
 }
 
-/// Prints the number of the latest release if this system is older.
+/// Prints the version of the latest release if this system is older.
 pub fn check() -> Result<()> {
     if let Some(release) = newer(&source()?)? {
-        println!("{}", release.number);
+        println!("{}", release.version);
     }
     Ok(())
 }
@@ -180,11 +198,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn versions_have_a_release_number() {
-        assert_eq!(number("v3\n"), 3);
-        assert_eq!(number("v12-4-g25c7a01-dirty"), 12);
-        for none in ["", "25c7a01", "v", "vx", "dev", "v-1"] {
-            assert_eq!(number(none), 0, "{none}");
+    fn builds_count_from_their_release() {
+        assert_eq!(Version::of_build("v0.3\n"), Version(0, 3));
+        assert_eq!(Version::of_build("v0.12-4-g25c7a01-dirty"), Version(0, 12));
+        for none in ["", "25c7a01", "v", "v1", "vx.1", "dev", "v-1.0"] {
+            assert_eq!(Version::of_build(none), Version(0, 0), "{none}");
         }
+        assert!(Version(0, 10) > Version(0, 9) && Version(1, 0) > Version(0, 10));
+        assert_eq!(Version(0, 10).to_string(), "0.10");
     }
 }

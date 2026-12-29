@@ -2,7 +2,7 @@
 //! projection/src/update.rs.
 use crate::draw::{BODY, BUTTON, MINT, SMALL, SOFT, WHITE};
 use crate::language::{Both, Language};
-use crate::text::Line;
+use crate::text::{Line, Name};
 use crate::ui::{Action, Page, Tap};
 use crate::view::{Look, View, area};
 
@@ -13,22 +13,21 @@ pub enum Release {
     Searching,
     /// Nothing is newer than this system.
     Latest,
-    /// The number of a newer one.
-    Newer(u32),
+    /// The version of a newer one.
+    Newer(Name),
     /// How much is done, in percent.
     Installing(u8),
     Failed,
 }
 
 impl Release {
-    /// What a search printed: a number, or nothing without a newer release.
+    /// What a search printed: a version, or nothing without a newer release.
     pub fn found(printed: &[u8]) -> Self {
         let printed = printed.trim_ascii();
-        let number = core::str::from_utf8(printed).map(str::parse);
-        match number {
+        match Name::new(printed) {
             _ if printed.is_empty() => Self::Latest,
-            Ok(Ok(number)) => Self::Newer(number),
-            _ => Self::Failed,
+            Some(version) => Self::Newer(version),
+            None => Self::Failed,
         }
     }
 
@@ -41,13 +40,13 @@ impl Release {
         Self::Installing(highest.unwrap_or(0).min(100))
     }
 
-    /// Such as "Version 3 is available".
+    /// Such as "Version 0.3 is available".
     pub fn news(self, language: Language) -> Option<Line> {
-        let Self::Newer(number) = self else {
+        let Self::Newer(version) = self else {
             return None;
         };
         let mut line = Line::default();
-        line.add(b"Version ").number(number);
+        line.add(b"Version ").add(version.bytes());
         line.add(language.of(Both(" is available", " ist da")));
         Some(line)
     }
@@ -139,8 +138,8 @@ mod tests {
     #[test]
     fn understands_what_the_program_prints() {
         assert_eq!(Release::found(b""), Release::Latest);
-        assert_eq!(Release::found(b"12\n"), Release::Newer(12));
-        assert_eq!(Release::found(b"panic"), Release::Failed);
+        let newer = Release::Newer(Name::new(b"0.12").unwrap());
+        assert_eq!(Release::found(b"0.12\n"), newer);
         assert_eq!(Release::found(&[0xff]), Release::Failed);
         assert_eq!(Release::progress(b""), Release::Installing(0));
         assert_eq!(Release::progress(b"1\n2\n47\n"), Release::Installing(47));

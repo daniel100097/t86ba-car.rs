@@ -891,14 +891,16 @@ mod tests {
         Page::Restart,
     ];
 
-    const RELEASES: [Release; 6] = [
-        Release::Unknown,
-        Release::Searching,
-        Release::Latest,
-        Release::Newer(4_000_000_000),
-        Release::Installing(100),
-        Release::Failed,
-    ];
+    fn releases() -> [Release; 6] {
+        [
+            Release::Unknown,
+            Release::Searching,
+            Release::Latest,
+            Release::found(b"4000000000.4000000000"),
+            Release::Installing(100),
+            Release::Failed,
+        ]
+    }
 
     fn controls(ui: &Ui) -> Vec<(Area, Tap)> {
         let mut all = Vec::new();
@@ -947,7 +949,7 @@ mod tests {
         ui.page = Page::Radio;
         check(&ui, "transmitting");
         ui.page = Page::Update;
-        for release in RELEASES {
+        for release in releases() {
             ui.release = release;
             check(&ui, &format!("{release:?}"));
         }
@@ -972,7 +974,7 @@ mod tests {
                 }
                 assert_eq!(ui.page, Page::Home, "{page:?}");
             }
-            for release in RELEASES {
+            for release in releases() {
                 (ui.page, ui.release) = (Page::Update, release);
                 ui.paint(&mut frame);
             }
@@ -1090,14 +1092,14 @@ mod tests {
         let install = Tap::Do(Action::Install);
         assert_eq!(press(&mut ui, open), Some(Action::Search));
         assert!(!offers(&ui, install));
-        ui.release = Release::Newer(2);
+        ui.release = Release::found(b"0.2");
         assert_eq!(press(&mut ui, install), Some(Action::Install));
         // Opening the page again keeps what was found.
         ui.page = Page::System;
         assert_eq!(press(&mut ui, open), None);
         ui.release = Release::Installing(3);
         assert!(!offers(&ui, install));
-        ui.release = Release::Newer(2);
+        ui.release = Release::found(b"0.2");
         ui.wifi.ip = None;
         assert!(!offers(&ui, install));
         ui.release = Release::Unknown;
