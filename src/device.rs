@@ -6,6 +6,7 @@ use crate::{
     input::{self, Event, Touch},
     os::{self, File},
     pixel::Format,
+    release::Release,
     text::Line,
     ui::{Action, Page, Ui},
     update,
@@ -200,6 +201,8 @@ impl Launcher {
             Action::Chime(output) => backend.chime(ui, output),
             Action::Light => backend.brightness(ui, now),
             Action::TogglePhone => Backend::toggle(ui),
+            Action::Search => backend.update(ui, now, false),
+            Action::Install => backend.update(ui, now, true),
             Action::RunCard => {
                 backend.release(ui);
                 return Some(RUN_CARD);
@@ -274,7 +277,10 @@ fn run(frame: &mut [u32]) -> Option<i32> {
             dirty |= card != ui.found.card;
             ui.found.card = card;
         }
-        let busy = ui.wifi.busy || ui.wifi.edit.is_some() || ui.chime.is_some();
+        let busy = ui.wifi.busy
+            || ui.wifi.edit.is_some()
+            || ui.chime.is_some()
+            || matches!(ui.release, Release::Installing(_));
         if ui.phone.launch(busy) {
             launcher.backend.project(ui);
             // Forget what was meant for Android Auto.

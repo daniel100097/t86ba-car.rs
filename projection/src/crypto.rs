@@ -7,7 +7,7 @@ use chacha20poly1305::{
     aead::{AeadInOut, consts::U12, consts::U16, inout::InOutBuf},
 };
 use hmac::{Hmac, Mac};
-use p256::elliptic_curve::Generate;
+use p256::{ecdsa::signature::hazmat::PrehashVerifier, elliptic_curve::Generate};
 use rustls::{
     CipherSuite, CipherSuiteCommon, ConnectionTrafficSecrets, Error, NamedGroup, PeerMisbehaved,
     SignatureAlgorithm, SignatureScheme, SupportedCipherSuite, Tls12CipherSuite,
@@ -22,7 +22,10 @@ use rustls::{
         hash::HashAlgorithm,
         tls12::PrfUsingHmac,
     },
-    pki_types::PrivateKeyDer,
+    pki_types::{
+        AlgorithmIdentifier, InvalidSignature, PrivateKeyDer, SignatureVerificationAlgorithm,
+        alg_id,
+    },
     sign::{Signer, SigningKey},
 };
 use sha2::{Digest, Sha256, Sha384};
@@ -47,6 +50,114 @@ pub fn provider() -> CryptoProvider {
     }
 }
 
+/// For servers on the internet, whose certificates lead to a public root.
+pub fn internet() -> CryptoProvider {
+    CryptoProvider {
+        cipher_suites: vec![EC_CHACHA20, EC_AES128, CHACHA20, AES128],
+        signature_verification_algorithms: PUBLIC,
+        ..provider()
+    }
+}
+
+static PUBLIC: WebPkiSupportedAlgorithms = WebPkiSupportedAlgorithms {
+    all: &[
+        &P256_SHA256,
+        &P256_SHA384,
+        &P384_SHA256,
+        &P384_SHA384,
+        &RSA_SHA256,
+        &RSA_SHA384,
+        &RSA_SHA512,
+    ],
+    // TLS 1.2 names the hash, but does not fix the curve.
+    mapping: &[
+        (
+            SignatureScheme::ECDSA_NISTP256_SHA256,
+            &[&P256_SHA256, &P384_SHA256],
+        ),
+        (
+            SignatureScheme::ECDSA_NISTP384_SHA384,
+            &[&P384_SHA384, &P256_SHA384],
+        ),
+        (SignatureScheme::RSA_PKCS1_SHA256, &[&RSA_SHA256]),
+        (SignatureScheme::RSA_PKCS1_SHA384, &[&RSA_SHA384]),
+        (SignatureScheme::RSA_PKCS1_SHA512, &[&RSA_SHA512]),
+    ],
+};
+
+#[derive(Clone, Copy, Debug)]
+enum Key {
+    P256,
+    P384,
+    Rsa,
+}
+
+/// How a certificate can be signed.
+#[derive(Debug)]
+struct Algorithm(Key, Hash);
+
+static P256_SHA256: Algorithm = Algorithm(Key::P256, Hash::Sha256);
+static P256_SHA384: Algorithm = Algorithm(Key::P256, Hash::Sha384);
+static P384_SHA256: Algorithm = Algorithm(Key::P384, Hash::Sha256);
+static P384_SHA384: Algorithm = Algorithm(Key::P384, Hash::Sha384);
+static RSA_SHA256: Algorithm = Algorithm(Key::Rsa, Hash::Sha256);
+static RSA_SHA384: Algorithm = Algorithm(Key::Rsa, Hash::Sha384);
+static RSA_SHA512: Algorithm = Algorithm(Key::Rsa, Hash::Sha512);
+
+macro_rules! ecdsa {
+    ($curve:ident, $key:ident, $digest:ident, $signature:ident) => {{
+        let key = $curve::ecdsa::VerifyingKey::from_sec1_bytes($key).ok()?;
+        let signature = $curve::ecdsa::Signature::from_der($signature).ok()?;
+        key.verify_prehash(&$digest, &signature).ok()
+    }};
+}
+
+impl Algorithm {
+    fn verify(&self, key: &[u8], message: &[u8], signature: &[u8]) -> Option<()> {
+        let (_, digest) = self.1.digest(message);
+        match self.0 {
+            Key::P256 => ecdsa!(p256, key, digest, signature),
+            Key::P384 => ecdsa!(p384, key, digest, signature),
+            Key::Rsa => {
+                let key = x509::Key::parse(key).ok()?;
+                key.verify(self.1, message, signature).ok()
+            }
+        }
+    }
+}
+
+impl SignatureVerificationAlgorithm for Algorithm {
+    fn verify_signature(
+        &self,
+        key: &[u8],
+        message: &[u8],
+        signature: &[u8],
+    ) -> Result<(), InvalidSignature> {
+        self.verify(key, message, signature).ok_or(InvalidSignature)
+    }
+    fn public_key_alg_id(&self) -> AlgorithmIdentifier {
+        match self.0 {
+            Key::P256 => alg_id::ECDSA_P256,
+            Key::P384 => alg_id::ECDSA_P384,
+            Key::Rsa => alg_id::RSA_ENCRYPTION,
+        }
+    }
+    fn signature_alg_id(&self) -> AlgorithmIdentifier {
+        match (self.0, self.1) {
+            (Key::Rsa, Hash::Sha256) => alg_id::RSA_PKCS1_SHA256,
+            (Key::Rsa, Hash::Sha384) => alg_id::RSA_PKCS1_SHA384,
+            (Key::Rsa, Hash::Sha512) => alg_id::RSA_PKCS1_SHA512,
+            (_, Hash::Sha256) => alg_id::ECDSA_SHA256,
+            (_, Hash::Sha384) => alg_id::ECDSA_SHA384,
+            (_, Hash::Sha512) => alg_id::ECDSA_SHA512,
+        }
+    }
+}
+
+static EC_SCHEMES: &[SignatureScheme] = &[
+    SignatureScheme::ECDSA_NISTP256_SHA256,
+    SignatureScheme::ECDSA_NISTP384_SHA384,
+];
 /// RSA with PKCS #1 v1.5 padding, which every TLS 1.2 peer supports.
 pub static SCHEMES: &[SignatureScheme] = &[
     SignatureScheme::RSA_PKCS1_SHA256,
@@ -64,7 +175,7 @@ pub const fn scheme(scheme: SignatureScheme) -> Option<Hash> {
 }
 
 macro_rules! suite {
-    ($suite:ident, $hash:ident, $aead:ty) => {
+    ($suite:ident, $sign:ident, $hash:ident, $aead:ty) => {
         SupportedCipherSuite::Tls12(&Tls12CipherSuite {
             common: CipherSuiteCommon {
                 suite: CipherSuite::$suite,
@@ -72,7 +183,7 @@ macro_rules! suite {
                 confidentiality_limit: 1 << 24,
             },
             kx: KeyExchangeAlgorithm::ECDHE,
-            sign: SCHEMES,
+            sign: $sign,
             aead_alg: &AeadOf::<$aead>(PhantomData),
             prf_provider: &PrfUsingHmac(&HashOf::<$hash>(PhantomData)),
         })
@@ -81,13 +192,34 @@ macro_rules! suite {
 
 static CHACHA20: SupportedCipherSuite = suite!(
     TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+    SCHEMES,
     Sha256,
     ChaCha20Poly1305
 );
-static AES128: SupportedCipherSuite =
-    suite!(TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256, Sha256, Aes128Gcm);
-static AES256: SupportedCipherSuite =
-    suite!(TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384, Sha384, Aes256Gcm);
+static AES128: SupportedCipherSuite = suite!(
+    TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+    SCHEMES,
+    Sha256,
+    Aes128Gcm
+);
+static AES256: SupportedCipherSuite = suite!(
+    TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+    SCHEMES,
+    Sha384,
+    Aes256Gcm
+);
+static EC_CHACHA20: SupportedCipherSuite = suite!(
+    TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+    EC_SCHEMES,
+    Sha256,
+    ChaCha20Poly1305
+);
+static EC_AES128: SupportedCipherSuite = suite!(
+    TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+    EC_SCHEMES,
+    Sha256,
+    Aes128Gcm
+);
 
 struct HashOf<H>(PhantomData<H>);
 struct HashState<H>(H);

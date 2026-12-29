@@ -4,9 +4,10 @@ use crate::fm::Transmitter;
 use crate::language::{Both, Language};
 use crate::os::{self, Child, File};
 use crate::phone::{Phone, Receiver};
+use crate::release::Release;
 use crate::sound::{Output, Sound};
 use crate::text::{Line, Name};
-use crate::ui::Ui;
+use crate::ui::{Page, Ui};
 use crate::wifi::{Job, saved_name};
 use core::ffi::CStr;
 
@@ -16,6 +17,8 @@ const LANGUAGE: &CStr = c"/etc/car-language";
 const PHONE: &CStr = c"/etc/car-phone";
 const PROFILE: &CStr = c"/etc/car-wifi.conf";
 const DIRECTORY: &CStr = c"/tmp/car-net";
+/// What car-projection says about updates.
+const UPDATE: &CStr = c"/tmp/car-net/update";
 const BACKLIGHT: &CStr = c"/sys/class/backlight/backlight/brightness";
 const PROJECTION: &CStr = c"/usr/bin/car-projection";
 
@@ -214,6 +217,10 @@ pub struct Backend {
     question: Option<Child>,
     chime: Option<Child>,
     transmitter: Option<Transmitter>,
+    /// Looks for a newer release or installs it.
+    update: Option<Child>,
+    /// When to look for one, in seconds since the start.
+    search: u32,
     /// Seconds until the saved network is joined.
     reconnect: Option<u8>,
     /// Levels changed, and when that was.
@@ -255,8 +262,70 @@ impl Backend {
         {
             self.save(ui);
         }
-        // Both have to run.
-        Self::refresh(ui) | self.phones(ui, now)
+        // All have to run.
+        Self::refresh(ui) | self.phones(ui, now) | self.releases(ui, now)
+    }
+
+    /// Looks for a newer release once a day, and shows how far one is installed.
+    fn releases(&mut self, ui: &mut Ui, now: u32) -> bool {
+        let before = ui.release;
+        match before {
+            Release::Installing(_) => {
+                ui.release = Release::progress(os::read(UPDATE, &mut [0; 1024]));
+            }
+            Release::Searching | Release::Newer(_) => {}
+            // Certificates need the time, which comes with the network.
+            _ if now >= self.search && ui.wifi.ip.is_some() && ui.clock.is_some() => {
+                self.update(ui, now, false);
+            }
+            _ => {}
+        }
+        ui.release != before
+    }
+
+    /// Looks for a newer release, or installs it.
+    pub fn update(&mut self, ui: &mut Ui, now: u32, install: bool) {
+        if self.update.is_some() || ui.wifi.ip.is_none() {
+            return;
+        }
+        let script = if install {
+            c"exec car-projection update install > /tmp/car-net/update 2>> /tmp/car-update.log"
+        } else {
+            c"exec car-projection update > /tmp/car-net/update 2>> /tmp/car-update.log"
+        };
+        if os::private_directory(DIRECTORY) {
+            self.update = Child::start([c"/bin/sh", c"-c", script]);
+        }
+        ui.release = match self.update {
+            None => Release::Failed,
+            Some(_) if install => Release::Installing(0),
+            Some(_) => Release::Searching,
+        };
+        self.search = now + 24 * 60 * 60;
+    }
+
+    fn update_ended(&mut self, ui: &mut Ui) -> bool {
+        let Some(success) = self.update.as_ref().and_then(Child::poll) else {
+            return false;
+        };
+        self.update = None;
+        ui.release = match ui.release {
+            Release::Installing(_) if success => {
+                // An interface from update-ui would hide the new one.
+                os::remove(c"/etc/car-rs");
+                self.release(ui);
+                os::restart();
+                Release::Installing(100)
+            }
+            Release::Searching if success => Release::found(os::read(UPDATE, &mut [0; 1024])),
+            // Nobody asked, so nobody has to know.
+            Release::Searching if ui.page != Page::Update => {
+                self.search = os::uptime() + 10 * 60;
+                Release::Unknown
+            }
+            _ => Release::Failed,
+        };
+        true
     }
 
     /// Joins the saved network once its time has come.
@@ -447,7 +516,7 @@ impl Backend {
 
     /// Notices the end of what was started. Call often.
     pub fn poll(&mut self, ui: &mut Ui) -> bool {
-        let chime = self.chime_ended(ui);
+        let chime = self.chime_ended(ui) | self.update_ended(ui);
         let Some((job, success)) = self.job.as_ref().and_then(|(c, j)| Some((*j, c.poll()?)))
         else {
             return chime;

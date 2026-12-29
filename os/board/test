@@ -1,7 +1,8 @@
 #!/bin/sh
 # Boot the exact root filesystem from system.img in QEMU before it goes to a
-# display. RAM stands in for the settings partition. Checks that every program
-# can be read and starts, that settings survive and that SSH has its host key.
+# display. RAM stands in for the flash. Checks that every program can be read and
+# starts, that settings survive, that SSH has its host key, that all pages answer
+# and that an update from a web server ends up in the other slot.
 # Run it after os/board/build.
 set -eu
 cd "$(dirname "$0")/../.."
@@ -11,6 +12,9 @@ linux=${LINUX_SRC:-$root/target/ksrc/linux-6.18.71}
 export ARCH=arm CROSS_COMPILE=${CROSS_COMPILE:-arm-linux-gnueabihf-}
 export KBUILD_BUILD_USER=car-rs KBUILD_BUILD_HOST=local
 if ! command -v arm-linux-gnueabihf-gcc > /dev/null; then
+    # The same program, except that it may take updates from the test.
+    (cd projection && CARGO_TARGET_DIR=$root/target/projection-mock cargo build -q --release \
+        --locked --features mock --target armv7-unknown-linux-musleabihf)
     exec docker run --rm -v "$root:$root" -w "$root" --user "$(id -u):$(id -g)" \
         -e JOBS="${JOBS:-8}" car-rs-kernel "$0"
 fi
@@ -34,8 +38,11 @@ CONFIG_DRM_VIRTIO_GPU=y
 CONFIG_DRM_VIRTIO_GPU_KMS=y
 CONFIG_BLK_DEV=y
 CONFIG_VIRTIO_BLK=y
+CONFIG_NET_CORE=y
+CONFIG_VIRTIO_NET=y
+CONFIG_MTD_CMDLINE_PARTS=y
 CONFIG_MTD_MTDRAM=y
-CONFIG_MTDRAM_TOTAL_SIZE=1024
+CONFIG_MTDRAM_TOTAL_SIZE=16000
 CONFIG_MTDRAM_ERASE_SIZE=64
 EOF
 if ! cmp -s "$out/all.config" "$out/used.config"; then
@@ -50,9 +57,12 @@ mkdir "$out/probe"
 cat > "$out/probe/run" <<'EOF'
 #!/bin/sh
 bad=0
-for f in /bin/* /usr/bin/* /lib/modules/* /lib/firmware/*/*; do cat "$f" > /dev/null || { echo "UNREADABLE $f"; bad=1; }; done
+for f in /bin/* /usr/bin/* /lib/modules/*; do cat "$f" > /dev/null || { echo "UNREADABLE $f"; bad=1; }; done
 car-rs --frame | wc -c | grep -qx 2457600 || { echo "UI does not render"; bad=1; }
 wpa_supplicant -v | grep -q wpa_supplicant || { echo "wpa_supplicant does not run"; bad=1; }
+[ "$(readlink /lib/firmware/rtl_bt)" = /etc/car-firmware ] || { echo "No place for the Bluetooth firmware"; bad=1; }
+[ -z "$(ls -d /etc/car-ssh/* /etc/car-firmware 2>/dev/null)" ] || { echo "The image holds parts of one display"; bad=1; }
+car-projection update 2>&1 | grep -q github.com || { echo "Updates do not run"; bad=1; }
 pidof dropbear > /dev/null || { echo "SSH is not running"; bad=1; }
 grep -q ' /etc overlay ' /proc/mounts || { echo "No settings overlay"; bad=1; }
 echo ok > /etc/probe && [ "$(cat /data/etc/probe)" = ok ] || { echo "Settings are not stored"; bad=1; }
@@ -71,7 +81,10 @@ timeout 60 qemu-system-arm -machine virt -cpu cortex-a7 -m 128 -nodefaults -disp
     -serial stdio -monitor none -no-reboot -kernel "$out/arch/arm/boot/zImage" \
     -drive file="$out/probe.squashfs",format=raw,if=none,id=p,readonly=on -device virtio-blk-device,drive=p \
     -drive file="$out/rootfs.squashfs",format=raw,if=none,id=r,readonly=on -device virtio-blk-device,drive=r \
-    -append "console=ttyAMA0 root=/dev/vda rootfstype=squashfs ro init=/init car.slot=a car.test panic=-1 quiet" \
+    -append "console=ttyAMA0 root=/dev/vda rootfstype=squashfs ro init=/init car.slot=a car.test mtdparts=\"mtdram test device:1m(data)\" panic=-1 quiet" \
     > "$out/boot.log" 2>&1 || :
 grep "SYSTEM OK" "$out/boot.log" || { tail -40 "$out/boot.log"; exit 1; }
+python3 -I os/board/test-ui update &
+update=$!
 python3 -I os/board/test-ui
+wait $update

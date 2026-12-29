@@ -27,7 +27,7 @@ If yours is a different one with the same chip, the [device tree](docs/linux.md#
 | Wi-Fi, Bluetooth | Work: WPA2 client, access point for the phone, pairing. |
 | Sound | The built-in speaker and the AUX socket work. |
 | FM transmitter | Sends the sound to the car radio. The signal was measured at the chip, not yet heard on a radio. |
-| Updates | Over SSH with two systems in flash. A system that does not start is replaced by the previous one. |
+| Updates | The display finds [new releases](https://github.com/daniel100097/t86ba-car.rs/releases) by itself and installs them on a tap. There are two systems in flash. One that does not start is replaced by the previous one. |
 | Infrared, wired phones | Not supported. |
 
 The flash still holds a small first stage by Allwinner, which sets up the memory. The Wi-Fi and Bluetooth chips run firmware by Realtek.
@@ -44,7 +44,9 @@ cargo run --release -- --demo
 
 [Linux on the T86BA](docs/linux.md) explains every step: the tools, the [debug mode](docs/linux.md#debug-mode-fel) that also rescues a display that no longer starts, the flash backup, the build, a trial run from RAM that leaves the flash alone, and the installation. [Board notes](docs/board.md) list the hardware.
 
-Later updates take half a minute:
+Later, the display looks for a new release here once a day while it has Wi-Fi. A dot on **Settings** shows one, and **Settings → System → Update** installs it. Nothing happens without that tap. [How it works](docs/linux.md#releases).
+
+Your own builds go straight to the display, in half a minute:
 
 ```sh
 ./os/board/build     # kernel, root filesystem and target/t86ba/system.img
@@ -77,7 +79,7 @@ The lints in [Cargo.toml](Cargo.toml) are strict on purpose: no panics, no unche
 | Directory | Contents |
 | --- | --- |
 | [src](src) | The interface. No standard library on the display, about 2 MB with all pictures. |
-| [projection](projection) | The Android Auto receiver, without BlueZ, libusb or a graphics toolkit |
+| [projection](projection) | The Android Auto receiver, without BlueZ, libusb or a graphics toolkit. Also fetches updates. |
 | [os/patches](os/patches) | Linux patches: [device tree](docs/linux.md#device-tree), clocks, pins, display, sound, video decoder, Bluetooth |
 | [os/loader](os/loader) | Boot loader with two system slots |
 | [os/radio](os/radio) | Wi-Fi driver and programs |

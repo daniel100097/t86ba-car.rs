@@ -49,7 +49,7 @@ The Bluetooth core is the RTL8723FS: H5 (three-wire) on UART2, 1.5 Mbaud, RTS/CT
 
 1. Apply `patches/linux/btrtl-rtl8723fs.patch` and add `kernel.config`.
 2. Replace `bt-en-hog` with the node below. The driver resets the chip through this line.
-3. Copy `lib/firmware/bt/rtl8723fs_fw` and `rtl8723fs_config` from the stock image to `/lib/firmware/rtl_bt/` and add `.bin` to both names. They are Realtek's files. Do not commit or publish them.
+3. Copy `lib/firmware/bt/rtl8723fs_fw` and `rtl8723fs_config` from the stock image to `/etc/car-firmware/` on the display and add `.bin` to both names. `/lib/firmware/rtl_bt` leads there. They are Realtek's files. Do not commit or publish them. `os/board/install` does this.
 4. The kernel asks for the firmware at boot. If the root file system is not mounted yet, bind the driver again:
 
 ```sh

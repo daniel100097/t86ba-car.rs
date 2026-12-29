@@ -3,6 +3,7 @@ use crate::clock::Clock;
 use crate::draw::{BASE, BODY, BUTTON, Canvas, Color, MINT, SMALL, SOFT, TIMER, TITLE, WHITE};
 use crate::language::{Both, Language};
 use crate::phone::{Phone, Receiver};
+use crate::release::Release;
 use crate::sound::{Output, Sound};
 use crate::text::{Line, Name};
 use crate::view::{AMBER, Area, LEFT, Look, PANEL, RIGHT, View, area};
@@ -19,6 +20,7 @@ pub enum Page {
     Radio,
     Display,
     System,
+    Update,
     /// Shows where the panel sees a finger.
     Touch,
     /// Runs a build from an SD card.
@@ -49,6 +51,10 @@ pub enum Action {
     TogglePhone,
     /// Keep the language.
     Language,
+    /// Look for a newer release.
+    Search,
+    /// Install it, then restart.
+    Install,
     RunCard,
     Restart,
 }
@@ -122,6 +128,7 @@ pub struct Ui {
     pub brightness: Option<u8>,
     pub night: bool,
     pub version: Option<Name>,
+    pub release: Release,
     /// Where the finger is on the touch test.
     pub point: Option<(i32, i32)>,
 }
@@ -140,6 +147,7 @@ impl Default for Ui {
             brightness: None,
             night: false,
             version: None,
+            release: Release::Unknown,
             point: None,
         }
     }
@@ -176,8 +184,15 @@ impl Ui {
                 self.page = page;
                 self.point = None;
                 let network = &self.wifi;
-                let lost = network.ip.is_none() && network.is_empty() && !network.busy;
-                return (page == Page::Wifi && lost).then_some(Action::Wifi(Job::Scan));
+                let offline = network.ip.is_none();
+                let lost = offline && network.is_empty() && !network.busy;
+                return match (page, self.release) {
+                    (Page::Wifi, _) if lost => Some(Action::Wifi(Job::Scan)),
+                    (Page::Update, Release::Unknown | Release::Latest) if !offline => {
+                        Some(Action::Search)
+                    }
+                    _ => None,
+                };
             }
             Tap::Do(action) => return Some(action),
             Tap::Set(dial, level) => return self.set(dial, level),
@@ -242,6 +257,10 @@ impl Ui {
             Page::Touch => self.touch(v),
             Page::Card => self.card(v),
             Page::Restart => self.restart(v),
+            Page::Update => {
+                Self::dialog(v, b"Update", Page::System);
+                self.release.show(v, self.wifi.ip.is_some(), self.language);
+            }
             section => self.settings(v, section),
         }
     }
@@ -286,6 +305,9 @@ impl Ui {
         v.button(settings, b"", Look::Plain, Tap::Go(Page::Phone));
         v.draw(|c| {
             icons::sliders(c, 426, 496, WHITE);
+            if matches!(self.release, Release::Newer(_)) {
+                c.dot(settings.x + settings.w - 24, settings.y + 24, 7, AMBER);
+            }
             c.text(&BODY, 460, 505, label, WHITE);
         });
         v.corner(self.wifi.ip.is_some(), self.brightness.map(|_| self.night));
@@ -356,6 +378,9 @@ impl Ui {
                     self.language.of(label),
                     if here { WHITE } else { SOFT },
                 );
+                if page == Page::System && matches!(self.release, Release::Newer(_)) {
+                    c.dot(254, y, 7, AMBER);
+                }
             });
             v.touch(area(24, y, 256, 72), Tap::Go(page));
         }
@@ -653,12 +678,20 @@ impl Ui {
 
     fn system(&self, v: &mut View<'_>) {
         let t = |english, german| self.language.of(Both(english, german));
-        let version = self.version.unwrap_or_default();
-        v.row(104, t("Version", "Version"), version.bytes());
+        let right = |y| area(RIGHT - 130, y + 22, 130, 60);
         for y in [202, 294, 386, 478] {
             v.rule(y);
         }
-        let right = |y| area(RIGHT - 130, y + 22, 130, 60);
+        let version = self.version.unwrap_or_default();
+        let news = self.release.news(self.language);
+        let detail = news.as_ref().map_or_else(|| version.bytes(), Line::bytes);
+        v.row(104, t("Version", "Version"), detail);
+        let look = if news.is_some() {
+            Look::Primary
+        } else {
+            Look::Plain
+        };
+        v.button(right(104), b"Update", look, Tap::Go(Page::Update));
         // Both names in their own language, to find the way back.
         v.row(196, t("Language", "Sprache"), t("English", "Deutsch"));
         v.button(
@@ -682,7 +715,10 @@ impl Ui {
             }
             (_, Some(_)) => {
                 let open = Tap::Do(Action::Wifi(Job::OpenSsh));
-                let detail = t("To update without a cable", "Für Updates ohne Kabel");
+                let detail = t(
+                    "For developers, without a cable",
+                    "Für Entwickler, ohne Kabel",
+                );
                 v.switch(288, title, detail, false, open);
             }
             _ => v.row(
@@ -841,7 +877,7 @@ mod tests {
         ui
     }
 
-    const PAGES: [Page; 10] = [
+    const PAGES: [Page; 11] = [
         Page::Home,
         Page::Phone,
         Page::Wifi,
@@ -849,9 +885,19 @@ mod tests {
         Page::Radio,
         Page::Display,
         Page::System,
+        Page::Update,
         Page::Touch,
         Page::Card,
         Page::Restart,
+    ];
+
+    const RELEASES: [Release; 6] = [
+        Release::Unknown,
+        Release::Searching,
+        Release::Latest,
+        Release::Newer(4_000_000_000),
+        Release::Installing(100),
+        Release::Failed,
     ];
 
     fn controls(ui: &Ui) -> Vec<(Area, Tap)> {
@@ -900,6 +946,11 @@ mod tests {
         ui.sound.transmit = true;
         ui.page = Page::Radio;
         check(&ui, "transmitting");
+        ui.page = Page::Update;
+        for release in RELEASES {
+            ui.release = release;
+            check(&ui, &format!("{release:?}"));
+        }
         ui.wifi.edit = Name::new(b"Home");
         (0..8).for_each(|_| ui.wifi.password.push(b'x'));
         check(&ui, "keyboard");
@@ -920,6 +971,10 @@ mod tests {
                     ui.tap(56, 56);
                 }
                 assert_eq!(ui.page, Page::Home, "{page:?}");
+            }
+            for release in RELEASES {
+                (ui.page, ui.release) = (Page::Update, release);
+                ui.paint(&mut frame);
             }
         }
     }
@@ -1025,6 +1080,30 @@ mod tests {
             ui.page = page;
             assert!(!offers(&ui, Tap::Project));
         }
+    }
+
+    #[test]
+    fn an_update_needs_a_newer_release_and_a_network() {
+        let mut ui = full();
+        ui.page = Page::System;
+        let open = Tap::Go(Page::Update);
+        let install = Tap::Do(Action::Install);
+        assert_eq!(press(&mut ui, open), Some(Action::Search));
+        assert!(!offers(&ui, install));
+        ui.release = Release::Newer(2);
+        assert_eq!(press(&mut ui, install), Some(Action::Install));
+        // Opening the page again keeps what was found.
+        ui.page = Page::System;
+        assert_eq!(press(&mut ui, open), None);
+        ui.release = Release::Installing(3);
+        assert!(!offers(&ui, install));
+        ui.release = Release::Newer(2);
+        ui.wifi.ip = None;
+        assert!(!offers(&ui, install));
+        ui.release = Release::Unknown;
+        ui.page = Page::System;
+        assert_eq!(press(&mut ui, open), None);
+        assert!(offers(&ui, Tap::Go(Page::Wifi)));
     }
 
     #[test]

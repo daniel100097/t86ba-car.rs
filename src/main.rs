@@ -12,6 +12,7 @@ mod language;
 mod phone;
 #[cfg(any(test, target_arch = "arm"))]
 mod pixel;
+mod release;
 mod scene;
 mod sound;
 mod text;

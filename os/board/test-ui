@@ -1,22 +1,97 @@
 #!/usr/bin/env python3
-"""Boot the actual ARM app with virtio display and inject multitouch events."""
+"""Boot the actual ARM app with virtio display and inject multitouch events.
+
+    test-ui           open every page
+    test-ui update    find an update on a web server and install it
+"""
+import functools
+import http.server
 import json
 from pathlib import Path
+import shutil
 import signal
+import ssl
 import subprocess
+import sys
+import threading
 import time
 
 root = Path(__file__).resolve().parents[2]
 out = root / "target/board-test"
-screen = out / "screen.ppm"
+name = "-".join(["screen", *sys.argv[1:]])
+screen = out / f"{name}.ppm"
+log = out / f"{name}.log"
 command = [
     "qemu-system-arm", "-machine", "virt", "-cpu", "cortex-a7", "-m", "128",
     "-smp", "1", "-nodefaults", "-display", "none", "-qmp", "stdio", "-no-reboot",
-    "-serial", f"file:{out}/display.log", "-kernel", out / "arch/arm/boot/zImage",
-    "-initrd", root / "target/t86ba/ramfs.cpio.gz", "-global", "virtio-mmio.force-legacy=false",
+    "-serial", f"file:{log}", "-kernel", out / "arch/arm/boot/zImage",
+    "-global", "virtio-mmio.force-legacy=false",
     "-device", "virtio-gpu-device,xres=1024,yres=600", "-device", "virtio-multitouch-device",
-    "-append", "console=ttyAMA0 rdinit=/init video=Virtual-1:1024x600@60 panic=-1",
 ]
+options = "console=ttyAMA0 video=Virtual-1:1024x600@60 panic=-1"
+
+
+def offer():
+    """Serves the image as release 7 and prepares a disk for a display with release 6."""
+    files = root / "projection/tests/data"
+    key, *certificates = (files / "server-ec.pem").read_text().replace(
+        "-----BEGIN CERT", "\0-----BEGIN CERT").split("\0")
+    www, disk = out / "www", out / "update"
+    for directory in (www, disk):
+        shutil.rmtree(directory, ignore_errors=True)
+    (www / "releases/latest/download").mkdir(parents=True)
+    (www / "releases/download/v7").mkdir(parents=True)
+    disk.mkdir()
+    image = (root / "target/t86ba/system.img").read_bytes()
+    (www / "releases/download/v7/system.img").write_bytes(image)
+    (www / "releases/latest/download/update.txt").write_text(f"t86ba 7 {len(image)}\n")
+    (out / "server.pem").write_text(key + certificates[0])
+
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(out / "server.pem")
+    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=www)
+    handler.func.log_message = lambda *_: None
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    receiver = "target/projection-mock/armv7-unknown-linux-musleabihf/release/car-projection"
+    shutil.copy(root / receiver, disk)
+    (disk / "root.pem").write_text(certificates[1])
+    (disk / "version").write_text("v6\n")
+    # init runs this. The first slot counts as the running one.
+    (disk / "run").write_text(f"""#!/bin/sh
+ip link set eth0 name wlan0
+ifconfig wlan0 10.0.2.15 netmask 255.255.255.0 up
+echo 10.0.2.2 localhost > /etc/hosts
+date -s @{int(time.time())}
+mount --bind /run/probe/car-projection /usr/bin/car-projection
+mount --bind /run/probe/version /usr/lib/car/version
+export CAR_UPDATE_RELEASES=https://localhost:{server.server_address[1]}/releases
+export CAR_UPDATE_ROOT=/run/probe/root.pem
+car-rs &
+until [ "$(head -c 4 /dev/mtd2)" = CARS ]; do sleep 0.05; done
+echo UPDATE WRITTEN
+wait
+cat /tmp/car-update.log
+""")
+    (disk / "run").chmod(0o755)
+    subprocess.run(["mksquashfs", disk, out / "update.squashfs", "-comp", "xz", "-noappend", "-quiet",
+                    "-no-progress", "-all-root"], check=True, stdout=subprocess.DEVNULL)
+    drives = []
+    for number, file in enumerate([out / "update.squashfs", out / "rootfs.squashfs"]):
+        drives += ["-drive", f"file={file},format=raw,if=none,id=d{number},readonly=on",
+                   "-device", f"virtio-blk-device,drive=d{number}"]
+    parts = "1m(data),7488k(slot-a),7488k(slot-b)"
+    return [*drives, "-netdev", "user,id=n", "-device", "virtio-net-device,netdev=n", "-append",
+            f"{options} root=/dev/vda rootfstype=squashfs ro init=/init car.slot=a car.test "
+            f'mtdparts="mtdram test device:{parts}"']
+
+
+if sys.argv[1:]:
+    command += offer()
+else:
+    command += ["-initrd", root / "target/t86ba/ramfs.cpio.gz", "-append", f"{options} rdinit=/init"]
 
 
 def qmp(name, **args):
@@ -29,9 +104,9 @@ def qmp(name, **args):
             return response["return"]
 
 
-def wait_for(name, x, y, colour):
+def wait_for(name, x, y, colour, patience=8):
     start = time.monotonic()
-    while time.monotonic() - start < 8:
+    while time.monotonic() - start < patience:
         qmp("screendump", filename=str(screen))
         data = screen.read_bytes()
         if data.startswith(b"P6\n1024 600\n255\n"):
@@ -40,7 +115,7 @@ def wait_for(name, x, y, colour):
             if pixels[pos:pos + 3] == bytes.fromhex(colour):
                 return
         time.sleep(0.08)
-    raise RuntimeError(f"{name} did not appear. Inspect {screen} and display.log")
+    raise RuntimeError(f"{name} did not appear. Inspect {screen} and {log}")
 
 
 def tap(x, y):
@@ -58,7 +133,7 @@ def expired(*_):
 
 
 signal.signal(signal.SIGALRM, expired)
-signal.alarm(40)
+signal.alarm(90)
 with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as vm:
     try:
         if "QMP" not in json.loads(vm.stdout.readline()):
@@ -66,6 +141,25 @@ with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, te
         qmp("qmp_capabilities")
         home = "The start page", 400, 520, "203446"
         wait_for(*home)
+        if sys.argv[1:]:
+            # The display looked for an update by itself and marks the way to it.
+            wait_for("The mark for an update", 624, 476, "ffc68b", 30)
+            tap(486, 496)
+            wait_for("The mark in the settings", 254, 538, "ffc68b")
+            tap(150, 538)
+            wait_for("The update button", 850, 156, "7be6cf")
+            tap(903, 156)
+            wait_for("The install button", 150, 316, "7be6cf")
+            tap(190, 316)
+            wait_for("Progress", 118, 304, "7be6cf")
+            # Restarting ends the emulator.
+            vm.wait(60)
+            if "UPDATE WRITTEN" not in log.read_text(errors="replace"):
+                raise RuntimeError(f"The update did not arrive. Inspect {log}")
+            print("The display found an update, wrote it into the other slot and restarted.")
+            sys.exit()
+        # The picture comes first, then the touchscreen.
+        time.sleep(1)
         tap(486, 496)
         # The chosen section has a lighter background.
         for i, name in enumerate(["Android Auto", "Wi-Fi", "Sound", "Radio", "Display", "System"]):

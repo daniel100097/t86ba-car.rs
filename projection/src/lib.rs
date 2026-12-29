@@ -17,6 +17,7 @@ pub mod font;
 pub mod frame;
 mod german;
 pub mod h264;
+pub mod https;
 pub mod ioctl;
 #[path = "../../src/language.rs"]
 #[expect(dead_code, reason = "the launcher has its texts in pairs")]
@@ -30,6 +31,7 @@ pub mod screen;
 pub mod session;
 pub mod tls;
 pub mod touch;
+pub mod update;
 pub mod usb;
 pub mod v4l2;
 pub mod wire;

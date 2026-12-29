@@ -8,6 +8,7 @@ use crate::draw::{H, W};
 use crate::input::{ABS, ABS_X, ABS_Y, BTN_TOUCH, Event, KEY, SYN, Touch};
 use crate::language::{Both, Language};
 use crate::phone::Receiver;
+use crate::release::Release;
 use crate::text::Name;
 use crate::ui::{Action, Page, Ui};
 use minifb::{Key, MouseButton, MouseMode, Window, WindowOptions};
@@ -42,6 +43,18 @@ fn open(ui: &mut Ui, page: &str) -> Result<()> {
         "radio" => Page::Radio,
         "display" => Page::Display,
         "system" => Page::System,
+        "update" => {
+            ui.release = Release::found(b"2");
+            Page::Update
+        }
+        "installing" => {
+            ui.release = Release::progress(b"43");
+            Page::Update
+        }
+        "searching" => {
+            ui.release = Release::Searching;
+            Page::Update
+        }
         "touch" => Page::Touch,
         "card" => Page::Card,
         "restart" => Page::Restart,
@@ -75,6 +88,8 @@ fn act(ui: &mut Ui, action: Action) {
                 "WLAN gibt es nur auf dem Display",
             );
         }
+        Action::Search => ui.release = Release::Latest,
+        Action::Install => ui.release = Release::Failed,
         action => println!("The display would now do: {action:?}"),
     }
 }

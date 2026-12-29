@@ -1,7 +1,7 @@
 use car_projection::{
     Result, audio, bluetooth,
     config::{self, Config},
-    receiver, tls,
+    receiver, tls, update,
 };
 use std::{path::PathBuf, process::ExitCode};
 
@@ -10,6 +10,8 @@ usage: car-projection            show Android Auto until it ends
        car-projection bluetooth  serve Bluetooth in the background
        car-projection phones     print the phone that is ready, if any
        car-projection chime CARD play three notes on a sound card
+       car-projection update     print the number of a newer system, if any
+       car-projection update install
 
 The configuration is /etc/car-projection.conf.";
 
@@ -40,6 +42,8 @@ fn main() -> ExitCode {
         ["bluetooth"] => config().and_then(bluetooth::daemon::run),
         ["phones"] => bluetooth::daemon::print_phones(),
         ["chime", card] => audio::chime(card),
+        ["update"] => update::check(),
+        ["update", "install"] => update::install(),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);

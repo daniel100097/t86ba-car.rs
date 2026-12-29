@@ -95,7 +95,7 @@ docker run --rm -v "$PWD:$PWD" -w "$PWD" car-rs-kernel unsquashfs -cat \
 
 ```sh
 ./os/board/build      # target/t86ba/system.img
-./os/board/test       # boots that image in QEMU
+./os/board/test       # boots that image in QEMU and updates it from a test server
 ./os/board/fel-boot   # starts it from RAM on a display in FEL, the flash stays as it is
 ./os/board/install    # replaces the factory system, asks for nothing
 ```
@@ -103,6 +103,27 @@ docker run --rm -v "$PWD:$PWD" -w "$PWD" car-rs-kernel unsquashfs -cat \
 Only run `install` after the display, touch and SSH worked from RAM. A Wi-Fi profile for `wpa_supplicant` in `target/secrets/car-wifi.conf` and a head unit certificate in `target/secrets/car-projection.pem` are copied along if they exist. Both can also be added later.
 
 Commit kernel changes on top of the patches and run `os/board/export-patches`. The kernel configuration is [os/board/kernel.config](../os/board/kernel.config). `os/board/build` also rebuilds the Wi-Fi module when the configuration changes.
+
+`system.img` holds nothing that belongs to one display. The SSH keys, the Wi-Fi password, the certificate and the Bluetooth firmware are in the settings partition, where `install` puts them.
+
+## Releases
+
+```sh
+./os/board/release 2    # build and test version 2 in target/updates
+```
+
+Attached to a [GitHub release](https://github.com/daniel100097/t86ba-car.rs/releases) with the tag `v2`, the two files reach every display that runs an older version:
+
+| File | Content |
+| --- | --- |
+| `update.txt` | Board, version and size of the image |
+| `system.img` | Kernel, device tree and root filesystem for one slot |
+
+[projection/src/update.rs](../projection/src/update.rs) fetches them over HTTPS and checks GitHub's certificate. It never goes back to an older version. The image has checksums of its own and then takes the same way as `os/board/update`: into the slot that is not running, confirmed after a healthy start, replaced by the previous system otherwise.
+
+Updates are not signed, so a display trusts whoever can publish releases here.
+
+A build between releases, such as `v2-3-g1234567`, counts as version 2. Without any tag it counts as older than every release.
 
 ## Debug on the display
 
@@ -125,6 +146,7 @@ On a running system, `./deploy/ssh/connect` opens a root shell. What to look at:
 | `/tmp/car-rs.log` | The interface |
 | `/tmp/car-projection.log` | Android Auto: connections, frame rate, errors |
 | `/tmp/car-bluetooth.log` | Pairing and the search for the phone |
+| `/tmp/car-update.log` | Why an update failed |
 | `touch /etc/car-trace` | Adds every protocol message to the Android Auto log, until you remove the file |
 | `car-rs --check` | Sound levels and Wi-Fi address |
 
@@ -141,6 +163,6 @@ A system that does not start three times is replaced by the previous one. If nei
 | Bluetooth | The adapter and the pairing service start. Paired with a Pixel 8. |
 | Audio | The speaker and the AUX socket play, confirmed by ear. The FM transmitter gets the sound and reports that it transmits. |
 | Video decoder | Decodes H.264 in hardware. Frames of an 800 × 480 test stream at 30 fps matched a software decoder byte for byte, shown through an NV12 plane. |
-| Updates | Update over Wi-Fi, automatic restart and fallback from a crashing and from an unhealthy system were tested on the display. |
+| Updates | From GitHub: tested in the emulator from the tap to the restart. Over SSH: update over Wi-Fi, automatic restart and fallback from a crashing and from an unhealthy system were tested on the display. |
 | USB | Device mode only. Host mode for wired phones is not set up. |
 | Infrared, SD card | Detected or wired in the device tree, untested |

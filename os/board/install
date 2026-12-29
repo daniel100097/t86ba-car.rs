@@ -37,17 +37,20 @@ ssh 'car-rs --update a' < "$out/system.img"
 
 echo "Creating the settings partition"
 optional=$(cd target/secrets && ls car-wifi.conf car-projection.pem 2>/dev/null || :)
-tar -C target/secrets -cf - host_ed25519 $optional |
+tar -cf - -C target/secrets host_ed25519 authorized_keys $optional \
+    -C ../board/factory bt_fw.bin bt_config.bin |
     ssh 'set -e
     umask 077
     dd if=/dev/zero bs=64k count=16 2>/dev/null | tr "\000" "\377" > /dev/mtdblock5
     sync
     mkdir -p /data
     mount -t jffs2 mtd:data /data
-    mkdir -p /data/etc/car-ssh /data/.work
-    chmod 755 /data/etc
+    mkdir -p /data/etc/car-ssh /data/etc/car-firmware /data/.work
+    chmod 755 /data/etc /data/etc/car-firmware
     tar -C /data/etc -xf -
-    mv /data/etc/host_ed25519 /data/etc/car-ssh/
+    mv /data/etc/host_ed25519 /data/etc/authorized_keys /data/etc/car-ssh/
+    mv /data/etc/bt_fw.bin /data/etc/car-firmware/rtl8723fs_fw.bin
+    mv /data/etc/bt_config.bin /data/etc/car-firmware/rtl8723fs_config.bin
     chown -R 0:0 /data/etc
     umount /data'
 

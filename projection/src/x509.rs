@@ -52,6 +52,29 @@ impl<'a> Der<'a> {
     }
 }
 
+/// An RSA key of at least 2048 bits.
+pub struct Key(PublicKey);
+
+impl Key {
+    /// Takes modulus and exponent, as they are in certificates.
+    pub fn parse(der: &[u8]) -> Result<Self> {
+        let mut key = Der(Der(der).expect(SEQUENCE)?);
+        PublicKey::new(key.integer()?, key.integer()?)
+            .ok()
+            .filter(|key| key.size() >= 256)
+            .map(Self)
+            .ok_or_else(|| bad("unsuitable certificate key"))
+    }
+
+    /// PKCS #1 v1.5, as TLS 1.2 and certificates use it.
+    pub fn verify(&self, hash: Hash, message: &[u8], signature: &[u8]) -> Result<()> {
+        let (padding, digest) = hash.digest(message);
+        self.0
+            .verify(padding, &digest, signature)
+            .map_err(|_| bad("wrong signature"))
+    }
+}
+
 pub struct Certificate<'a> {
     signed: &'a [u8],
     issuer: &'a [u8],
@@ -59,7 +82,7 @@ pub struct Certificate<'a> {
     validity: &'a [u8],
     algorithm: &'a [u8],
     signature: &'a [u8],
-    key: PublicKey,
+    key: Key,
 }
 
 impl<'a> Certificate<'a> {
@@ -84,11 +107,7 @@ impl<'a> Certificate<'a> {
         if Der(key.expect(SEQUENCE)?).expect(6)? != RSA {
             return Err(bad("certificate key is not RSA"));
         }
-        let mut key = Der(Der(bits(key.expect(BIT_STRING)?)?).expect(SEQUENCE)?);
-        let key = PublicKey::new(key.integer()?, key.integer()?)
-            .ok()
-            .filter(|key| key.size() >= 256)
-            .ok_or_else(|| bad("unsuitable certificate key"))?;
+        let key = Key::parse(bits(key.expect(BIT_STRING)?)?)?;
         Ok(Self {
             signed,
             issuer,
@@ -117,12 +136,8 @@ impl<'a> Certificate<'a> {
         root.verify(scheme, self.signed, self.signature)
     }
 
-    /// PKCS #1 v1.5, as TLS 1.2 and these certificates use it.
     pub fn verify(&self, hash: Hash, message: &[u8], signature: &[u8]) -> Result<()> {
-        let (padding, digest) = hash.digest(message);
-        self.key
-            .verify(padding, &digest, signature)
-            .map_err(|_| bad("wrong signature"))
+        self.key.verify(hash, message, signature)
     }
 
     /// Whether `now` lies in the validity period. None if the certificate uses
@@ -148,7 +163,7 @@ pub enum Hash {
 }
 
 impl Hash {
-    fn digest(self, message: &[u8]) -> (Pkcs1v15Sign, Vec<u8>) {
+    pub fn digest(self, message: &[u8]) -> (Pkcs1v15Sign, Vec<u8>) {
         match self {
             Self::Sha256 => (
                 Pkcs1v15Sign::new::<Sha256>(),

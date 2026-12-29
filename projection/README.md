@@ -10,6 +10,8 @@ An Android Auto head unit for the T86BA display on Linux 6.18: one static ARM pr
 | `car-projection bluetooth` | Runs from boot. Pairs phones, advertises Android Auto, looks for known phones and sends them to the Wi-Fi network. |
 | `car-projection phones` | Prints the address of the phone that is ready to project, one per line. For starting automatically. |
 | `car-projection chime CARD` | Plays three notes on one sound card. The launcher's Sound page uses it. |
+| `car-projection update` | Prints the number of the latest [release](../docs/linux.md#releases) if it is newer than this system. |
+| `car-projection update install` | Installs it and prints the progress in percent. |
 
 Three fingers held for 0.7 seconds return to the launcher. So does "exit" on the phone's screen, and two minutes without a phone.
 
@@ -87,4 +89,4 @@ To try the real decoder, display and sound without a phone, install a mock build
 
 ## Licence
 
-GPL-3.0-or-later, see [LICENSE](LICENSE). The code is new, but message and field numbers were taken from aasdk (GPL-3.0-or-later), the `android-auto` crate (LGPL-3.0-or-later), [AARE](https://github.com/prototux/AARE) (GPL-3.0) and [WirelessAndroidAutoDongle](https://github.com/nisargjhaveri/WirelessAndroidAutoDongle) (MIT). The libraries are under MIT, Apache-2.0, BSD-3-Clause or ISC terms: rustls, the RustCrypto crates, curve25519-dalek and libc.
+GPL-3.0-or-later, see [LICENSE](LICENSE). The code is new, but message and field numbers were taken from aasdk (GPL-3.0-or-later), the `android-auto` crate (LGPL-3.0-or-later), [AARE](https://github.com/prototux/AARE) (GPL-3.0) and [WirelessAndroidAutoDongle](https://github.com/nisargjhaveri/WirelessAndroidAutoDongle) (MIT). The libraries are under MIT, Apache-2.0, BSD-3-Clause or ISC terms: rustls, the RustCrypto crates, curve25519-dalek and libc. `webpki-roots` is Mozilla's list of root certificates (CDLA-Permissive-2.0).

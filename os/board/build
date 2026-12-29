@@ -2,6 +2,9 @@
 # Build everything for the T86BA into target/t86ba:
 #   system.img     kernel, device tree and root filesystem for one flash slot
 #   ramfs.cpio.gz  the same root filesystem for a RAM boot, see fel-boot
+# Keys and Realtek's Bluetooth firmware belong to one display. They live in its
+# settings partition and only the RAM boot carries them, so that system.img may be
+# given to others.
 # Needs the patched kernel (LINUX_SRC) and, built once, the radio and DHCP parts
 # (os/radio/build user, os/busybox/build), dropbear and BusyBox.
 set -eu
@@ -9,9 +12,11 @@ cd "$(dirname "$0")/../.."
 root=$PWD
 # Rust builds use the host's toolchain, everything else the container.
 if ! command -v arm-linux-gnueabihf-gcc > /dev/null; then
-    cargo device --locked
+    # Messages of a program name its source files, but not where they were here.
+    trim="target.armv7-unknown-linux-musleabihf.rustflags=['--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=cargo']"
+    cargo device --locked --config "$trim"
     (cd projection && CARGO_TARGET_DIR=$root/target/projection \
-        cargo build --release --locked --target armv7-unknown-linux-musleabihf)
+        cargo build --release --locked --target armv7-unknown-linux-musleabihf --config "$trim")
     exec docker run --rm -v "$root:$root" -w "$root" --user "$(id -u):$(id -g)" \
         -e JOBS="${JOBS:-8}" -e VERSION="${VERSION:-}" car-rs-kernel "$0" "$@"
 fi
@@ -20,7 +25,7 @@ linux=${LINUX_SRC:-$root/target/ksrc/linux-6.18.71}
 export ARCH=arm CROSS_COMPILE=${CROSS_COMPILE:-arm-linux-gnueabihf-}
 export KBUILD_BUILD_TIMESTAMP='Thu Jan  1 00:00:00 UTC 1970'
 export KBUILD_BUILD_USER=car-rs KBUILD_BUILD_HOST=local
-version=${VERSION:-$(git -c safe.directory="$root" describe --always --dirty 2>/dev/null || echo dev)}
+version=${VERSION:-$(git -c safe.directory="$root" describe --tags --match 'v[0-9]*' --always --dirty 2>/dev/null || echo dev)}
 mkdir -p "$out"
 # Two builds in one kernel output directory corrupt each other.
 exec 9> "$out/.lock"
@@ -73,16 +78,13 @@ rootfs() {
     install -m 755 target/busybox/udhcpd "$stage/bin/"
     install -m 755 target/projection/armv7-unknown-linux-musleabihf/release/car-projection "$stage/usr/bin/"
     install -m 644 target/radio/out/8733bs.ko "$stage/lib/modules/"
-    # Realtek's Bluetooth firmware from the display's own flash, see os/extract.py
-    mkdir -p "$stage/lib/firmware/rtl_bt"
-    install -m 644 target/board/factory/bt_fw.bin "$stage/lib/firmware/rtl_bt/rtl8723fs_fw.bin"
-    install -m 644 target/board/factory/bt_config.bin "$stage/lib/firmware/rtl_bt/rtl8723fs_config.bin"
+    mkdir "$stage/lib/firmware"
+    ln -s /etc/car-firmware "$stage/lib/firmware/rtl_bt"
     ln -s dropbear "$stage/bin/dropbearkey"
     for a in $(qemu-arm-static "$out/busybox" --list); do
         [ -e "$stage/bin/$a" ] || ln -s busybox "$stage/bin/$a"
     done
-    # The public key that may log in. The host key stays off the image.
-    install -m 600 target/secrets/authorized_keys "$stage/etc/car-ssh/authorized_keys"
+    mkdir -p "$stage/etc/car-ssh"
     chmod 700 "$stage/etc/car-ssh"
     chmod 755 "$stage/init"
 }
@@ -95,7 +97,7 @@ rootfs
 dtb=$out/arch/arm/boot/dts/allwinner/sun8i-v831-t86ba.dtb
 
 rm -f "$out/rootfs.squashfs"
-mksquashfs "$out/root" "$out/rootfs.squashfs" -comp xz -Xbcj arm -b 128K -all-root -noappend \
+mksquashfs "$out/root" "$out/rootfs.squashfs" -comp xz -Xbcj arm -b 128K -all-root -no-xattrs -noappend \
     -mkfs-time 0 -all-time 0 -quiet -no-progress
 cp "$dtb" "$out/flash.dtb"
 fdtput -t s "$out/flash.dtb" /chosen bootargs \
@@ -106,7 +108,13 @@ python3 -I os/board/image "$out/system.img" "$version" \
 # FEL boots from RAM. The device tree carries the initramfs location.
 initrd=0x43000000
 cp target/loader/stub.bin "$out/stub.bin"
-printf 'file /etc/car-ssh/host_ed25519 %s 0600 0 0\n' "$root/target/secrets/host_ed25519" > "$out/dev.list"
+cat > "$out/dev.list" <<EOF
+file /etc/car-ssh/host_ed25519 $root/target/secrets/host_ed25519 0600 0 0
+file /etc/car-ssh/authorized_keys $root/target/secrets/authorized_keys 0600 0 0
+dir /etc/car-firmware 0755 0 0
+file /etc/car-firmware/rtl8723fs_fw.bin $root/target/board/factory/bt_fw.bin 0644 0 0
+file /etc/car-firmware/rtl8723fs_config.bin $root/target/board/factory/bt_config.bin 0644 0 0
+EOF
 (cd "$out" && "$linux/usr/gen_initramfs.sh" -o ramfs.cpio -u squash -g squash root dev.list)
 gzip -n -6 -c "$out/ramfs.cpio" > "$out/ramfs.cpio.gz"
 cp "$dtb" "$out/fel.dtb"
