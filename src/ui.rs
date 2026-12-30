@@ -2,9 +2,11 @@
 use crate::clock::Clock;
 use crate::draw::{BASE, BODY, BUTTON, Canvas, Color, MINT, SMALL, SOFT, TIMER, TITLE, WHITE};
 use crate::language::{Both, Language};
+use crate::light::Light;
 use crate::phone::{Phone, Receiver};
 use crate::release::Release;
 use crate::sound::{Output, Sound};
+use crate::sun::Place;
 use crate::text::{Line, Name};
 use crate::view::{AMBER, Area, LEFT, Look, PANEL, RIGHT, View, area};
 use crate::wifi::{Job, Network};
@@ -87,6 +89,8 @@ pub enum Tap {
     /// The level depends on where the finger is.
     Slide(Dial),
     Night,
+    /// Night mode follows the sun.
+    Automatic,
     /// The built-in speaker.
     Speaker,
     Transmit,
@@ -124,9 +128,9 @@ pub struct Ui {
     pub found: Found,
     /// The output that plays the test sound.
     pub chime: Option<Output>,
-    /// From 1 to 10, if the backlight can be set.
-    pub brightness: Option<u8>,
-    pub night: bool,
+    /// If the backlight can be set.
+    pub light: Option<Light>,
+    pub place: Place,
     pub version: Option<Name>,
     pub release: Release,
     /// Where the finger is on the touch test.
@@ -144,8 +148,8 @@ impl Default for Ui {
             sound: Sound::default(),
             found: Found::default(),
             chime: None,
-            brightness: None,
-            night: false,
+            light: None,
+            place: Place::default(),
             version: None,
             release: Release::Unknown,
             point: None,
@@ -156,6 +160,14 @@ impl Default for Ui {
 impl Ui {
     pub fn paint(&self, frame: &mut [Color]) {
         self.show(&mut View::Paint(Canvas(frame)));
+    }
+
+    /// Switches night mode with the sun. Tells whether that happened.
+    pub fn follow(&mut self) -> bool {
+        let (Some(light), Some(clock)) = (&mut self.light, self.clock) else {
+            return false;
+        };
+        light.follow(self.place.is_dark(clock.unix()))
     }
 
     /// The control at a point.
@@ -198,7 +210,12 @@ impl Ui {
             Tap::Set(dial, level) => return self.set(dial, level),
             Tap::Slide(dial) => return self.slide(dial, area, x),
             Tap::Night => {
-                self.night = !self.night;
+                self.light.as_mut()?.night ^= true;
+                return Some(Action::Light);
+            }
+            Tap::Automatic => {
+                self.light.as_mut()?.toggle_automatic();
+                self.follow();
                 return Some(Action::Light);
             }
             Tap::Speaker => {
@@ -240,7 +257,11 @@ impl Ui {
             Dial::Volume(Output::Radio) => (&mut self.sound.radio, level, Action::Sound),
             Dial::Channel => (&mut self.sound.channel, level, Action::Sound),
             // Never so dark that nobody finds the way back.
-            Dial::Brightness => (self.brightness.as_mut()?, level.max(1), Action::Light),
+            Dial::Brightness => (
+                self.light.as_mut()?.level_mut(),
+                level.max(1),
+                Action::Light,
+            ),
         };
         let changed = *now != level;
         *now = level;
@@ -310,7 +331,7 @@ impl Ui {
             }
             c.text(&BODY, 460, 505, label, WHITE);
         });
-        v.corner(self.wifi.ip.is_some(), self.brightness.map(|_| self.night));
+        v.corner(self.wifi.ip.is_some(), self.light.map(|light| light.night));
         if self.found.transmitter && self.sound.transmit {
             let mut text = Line::default();
             text.add(b"FM ").add(self.frequency().bytes());
@@ -355,7 +376,7 @@ impl Ui {
             c.card(304, 112, 696, 464, 28, PANEL);
         });
         v.back(Page::Home);
-        v.corner(self.wifi.ip.is_some(), self.brightness.map(|_| self.night));
+        v.corner(self.wifi.ip.is_some(), self.light.map(|light| light.night));
         for (y, (page, label)) in (112..).step_by(78).zip(SECTIONS) {
             v.draw(|c| {
                 let here = page == section;
@@ -647,33 +668,75 @@ impl Ui {
 
     fn display(&self, v: &mut View<'_>) {
         let t = |english, german| self.language.of(Both(english, german));
-        if let Some(level) = self.brightness {
-            v.row(116, t("Brightness", "Helligkeit"), b"");
-            v.slider(180, Dial::Brightness, level);
-            v.rule(264);
+        if let Some(light) = self.light {
+            let title = if light.night {
+                t("Brightness at night", "Helligkeit bei Nacht")
+            } else {
+                t("Brightness by day", "Helligkeit am Tag")
+            };
+            v.row(108, title, b"");
+            v.slider(168, Dial::Brightness, light.level());
+            v.rule(244);
             let detail = t(
                 "Darker, also in Android Auto",
                 "Dunkler, auch in Android Auto",
             );
             v.switch(
-                272,
+                246,
                 t("Night mode", "Nachtmodus"),
                 detail,
-                self.night,
+                light.night,
                 Tap::Night,
             );
-            v.rule(380);
+            v.rule(346);
+            let mut detail = Line::default();
+            v.draw(|_| self.explain(light, &mut detail));
+            v.switch(
+                348,
+                t("Switch by itself", "Automatisch umschalten"),
+                detail.bytes(),
+                light.automatic,
+                Tap::Automatic,
+            );
+            v.rule(448);
         }
         v.row(
-            388,
+            450,
             t("Touch test", "Touch-Test"),
             t(
                 "Shows where the screen feels your finger",
                 "Zeigt, wo der Bildschirm deinen Finger spürt",
             ),
         );
-        let open = area(RIGHT - 130, 412, 130, 60);
+        let open = area(RIGHT - 130, 474, 130, 60);
         v.button(open, t("Open", "Öffnen"), Look::Plain, Tap::Go(Page::Touch));
+    }
+
+    /// What automatic night mode does next.
+    fn explain(&self, light: Light, line: &mut Line) {
+        let t = |english, german| self.language.of(Both(english, german));
+        let change = self.clock.map(|clock| self.place.next(clock.unix()));
+        match change {
+            _ if !light.automatic => {
+                line.add(t(
+                    "At sunrise and sunset",
+                    "Bei Sonnenaufgang und Sonnenuntergang",
+                ));
+            }
+            None => {
+                line.add(t(
+                    "Waits for the time from Wi-Fi",
+                    "Wartet auf die Uhrzeit aus dem WLAN",
+                ));
+            }
+            Some(change) => {
+                line.add(t("With the sun", "Mit der Sonne"));
+                if let Some(change) = change.and_then(Clock::new) {
+                    line.add(t(", next at ", ", das nächste Mal um "));
+                    line.add(change.time().bytes());
+                }
+            }
+        }
     }
 
     fn system(&self, v: &mut View<'_>) {
@@ -866,7 +929,7 @@ mod tests {
                 transmitter: true,
                 card: true,
             },
-            brightness: Some(8),
+            light: Some(Light::default()),
             ..Ui::default()
         };
         ui.phone.receiver = Receiver::Ready;
@@ -1040,13 +1103,37 @@ mod tests {
         assert!(!offers(&ui, Tap::Slide(main)));
 
         ui.page = Page::Display;
-        ui.brightness = Some(2);
+        *ui.light.as_mut().unwrap().level_mut() = 2;
         let darker = Tap::Set(Dial::Brightness, 1);
         assert_eq!(press(&mut ui, darker), Some(Action::Light));
         assert_eq!(press(&mut ui, Tap::Set(Dial::Brightness, 0)), None);
-        assert_eq!(ui.brightness, Some(1));
+        assert_eq!(ui.light.unwrap().level(), 1);
         assert_eq!(press(&mut ui, Tap::Night), Some(Action::Light));
-        assert!(ui.night);
+        assert!(ui.light.unwrap().night);
+    }
+
+    #[test]
+    fn night_mode_comes_with_the_sun_and_can_be_overruled() {
+        let mut ui = full();
+        ui.page = Page::Display;
+        let night = |ui: &Ui| ui.light.unwrap().night;
+        assert!(!ui.follow(), "without a clock");
+        // 28 December 2026, 22:00
+        ui.clock = Clock::new(1_798_491_600);
+        assert!(ui.follow() && night(&ui));
+        let dim = Tap::Set(Dial::Brightness, 2);
+        assert_eq!(press(&mut ui, dim), Some(Action::Light));
+        assert_eq!(press(&mut ui, Tap::Night), Some(Action::Light));
+        assert!(!ui.follow() && !night(&ui));
+        assert_eq!(ui.light.unwrap().level(), 9);
+        // Off and on again looks at the sun.
+        press(&mut ui, Tap::Automatic);
+        assert!(!night(&ui));
+        press(&mut ui, Tap::Automatic);
+        assert!(night(&ui));
+        assert_eq!(ui.light.unwrap().level(), 2);
+        ui.light = None;
+        assert!(!offers(&ui, Tap::Automatic));
     }
 
     #[test]

@@ -1,7 +1,6 @@
 //! The panel, the touchscreen and the main loop on the display.
 use crate::{
     backend::{Backend, MAIN, RADIO, SPEAKER, mixer},
-    clock::Clock,
     draw::{H, W},
     input::{self, Event, Touch},
     os::{self, File},
@@ -224,7 +223,6 @@ fn run(frame: &mut [u32]) -> Option<i32> {
         backend: Backend::default(),
     };
     launcher.backend.init(&mut launcher.ui);
-    launcher.ui.clock = Clock::new(os::unix_time());
     launcher.ui.paint(frame);
     panel.show(frame);
     // The touchscreen may take a moment. Without one, init tries again.
@@ -245,9 +243,6 @@ fn run(frame: &mut [u32]) -> Option<i32> {
         last = now;
         if second {
             dirty |= launcher.backend.second(&mut launcher.ui, now);
-            let clock = Clock::new(os::unix_time());
-            dirty |= launcher.ui.clock != clock && launcher.ui.page == Page::Home;
-            launcher.ui.clock = clock;
         }
         if touched {
             for event in input.file.events(&mut events)? {

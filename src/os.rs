@@ -208,21 +208,12 @@ impl Child {
         (pid > 0).then_some(Self(pid))
     }
 
-    fn collect(&self, flags: i32) -> Option<bool> {
-        let mut status = 0;
-        // SAFETY: `status` is writable.
-        let pid = unsafe { libc::waitpid(self.0, &raw mut status, flags) };
-        (pid != 0).then_some(pid == self.0 && status == 0)
-    }
-
     /// Whether it succeeded, once it has ended.
     pub fn poll(&self) -> Option<bool> {
-        self.collect(libc::WNOHANG)
-    }
-
-    /// Waits for the end, however long that takes.
-    pub fn succeeds(self) -> bool {
-        self.collect(0) == Some(true)
+        let mut status = 0;
+        // SAFETY: `status` is writable.
+        let pid = unsafe { libc::waitpid(self.0, &raw mut status, libc::WNOHANG) };
+        (pid != 0).then_some(pid == self.0 && status == 0)
     }
 }
 

@@ -2,6 +2,7 @@
 """Boot the actual ARM app with virtio display and inject multitouch events.
 
     test-ui           open every page
+    test-ui light     change the brightness, let the sun set and cut the power
     test-ui update    find an update on a web server and install it
 """
 import functools
@@ -29,6 +30,74 @@ command = [
     "-device", "virtio-gpu-device,xres=1024,yres=600", "-device", "virtio-multitouch-device",
 ]
 options = "console=ttyAMA0 video=Virtual-1:1024x600@60 panic=-1"
+
+
+def boot(disk, parts):
+    """Starts the root filesystem, whose init runs the program "run" on this disk."""
+    (disk / "run").chmod(0o755)
+    packed = out / f"{disk.name}.squashfs"
+    subprocess.run(["mksquashfs", disk, packed, "-comp", "xz", "-noappend", "-quiet", "-no-progress",
+                    "-all-root"], check=True, stdout=subprocess.DEVNULL)
+    drives = []
+    for number, file in enumerate([packed, out / "rootfs.squashfs"]):
+        drives += ["-drive", f"file={file},format=raw,if=none,id=d{number},readonly=on",
+                   "-device", f"virtio-blk-device,drive=d{number}"]
+    return [*drives, "-netdev", "user,id=n", "-device", "virtio-net-device,netdev=n", "-append",
+            f"{options} root=/dev/vda rootfstype=squashfs ro init=/init car.slot=a car.test "
+            f'mtdparts="mtdram test device:{parts}"']
+
+
+def evening():
+    """Prepares a disk with a sunset and a power cut. Files stand in for the backlight,
+    Android Auto and the search for the position."""
+    disk = out / "light"
+    shutil.rmtree(disk, ignore_errors=True)
+    disk.mkdir()
+    # Sunset on 30 December 2026 in Munich, and sunrise a day later.
+    sunset, sunrise = 1798644500, 1798700650
+    (disk / "car-projection").write_text('#!/bin/sh\n[ "$1" = place ] && echo 481 116\n')
+    (disk / "project").write_text(f"""#!/bin/sh
+echo "BEFORE SUNSET $(head -n1 /sys/class/backlight/backlight/brightness)" > /dev/console
+date -s @{sunset + 120} > /dev/null
+sleep 3
+echo "AFTER SUNSET $(head -n1 /sys/class/backlight/backlight/brightness)" > /dev/console
+""")
+    (disk / "run").write_text(f"""#!/bin/sh
+light=/sys/class/backlight
+now() {{ head -n1 $light/backlight/brightness; }}
+saved() {{ hexdump -v -e '1/1 "%d "' /etc/car-brightness; }}
+mount -t tmpfs tmpfs $light
+mkdir $light/backlight
+echo 200 > $light/backlight/brightness
+ip link set eth0 name wlan0
+ifconfig wlan0 10.0.2.15 netmask 255.255.255.0 up
+mount --bind /run/probe/car-projection /usr/bin/car-projection
+mount --bind /run/probe/project /usr/lib/car/project
+touch /etc/car-projection.pem
+date -s @{sunset - 7200}
+car-rs & ui=$!
+until [ -s /etc/car-place ]; do sleep 0.2; done
+echo "PLACE $(cat /etc/car-place)"
+until [ "$(saved 2>/dev/null)" = "8 2 0 1 1 " ]; do sleep 0.2; done
+# What is in flash now is all that is left after a power cut.
+kill -9 $ui
+cat /dev/mtd0 > /tmp/flash
+umount /etc && umount /data && cat /tmp/flash > /dev/mtdblock0 && mount -t jffs2 mtd0 /data &&
+    mount -t overlay -o lowerdir=/etc,upperdir=/data/etc,workdir=/data/.work etc /etc
+echo 200 > $light/backlight/brightness
+car-rs &
+sleep 3
+echo "RESTARTED $(now)"
+date -s @{sunrise + 120}
+sleep 2
+date -s @{sunset + 86400 + 300}
+sleep 2
+echo "NEXT NIGHT $(now)"
+poweroff -f
+""")
+    for program in ("car-projection", "project"):
+        (disk / program).chmod(0o755)
+    return boot(disk, "1m(data)")
 
 
 def offer():
@@ -75,21 +144,14 @@ echo UPDATE WRITTEN
 wait
 cat /tmp/car-update.log
 """)
-    (disk / "run").chmod(0o755)
-    subprocess.run(["mksquashfs", disk, out / "update.squashfs", "-comp", "xz", "-noappend", "-quiet",
-                    "-no-progress", "-all-root"], check=True, stdout=subprocess.DEVNULL)
-    drives = []
-    for number, file in enumerate([out / "update.squashfs", out / "rootfs.squashfs"]):
-        drives += ["-drive", f"file={file},format=raw,if=none,id=d{number},readonly=on",
-                   "-device", f"virtio-blk-device,drive=d{number}"]
-    parts = "1m(data),7488k(slot-a),7488k(slot-b)"
-    return [*drives, "-netdev", "user,id=n", "-device", "virtio-net-device,netdev=n", "-append",
-            f"{options} root=/dev/vda rootfstype=squashfs ro init=/init car.slot=a car.test "
-            f'mtdparts="mtdram test device:{parts}"']
+    return boot(disk, "1m(data),7488k(slot-a),7488k(slot-b)")
 
 
-if sys.argv[1:]:
+mode = sys.argv[1] if sys.argv[1:] else ""
+if mode == "update":
     command += offer()
+elif mode == "light":
+    command += evening()
 else:
     command += ["-initrd", root / "target/t86ba/ramfs.cpio.gz", "-append", f"{options} rdinit=/init"]
 
@@ -118,6 +180,14 @@ def wait_for(name, x, y, colour, patience=8):
     raise RuntimeError(f"{name} did not appear. Inspect {screen} and {log}")
 
 
+def wait_for_text(text, patience=8):
+    start = time.monotonic()
+    while text not in log.read_text(errors="replace"):
+        if time.monotonic() - start > patience:
+            raise RuntimeError(f"Missing: {text}. Inspect {log}")
+        time.sleep(0.1)
+
+
 def tap(x, y):
     def event(kind, axis="x", value=0):
         return {"type": "mtt", "data": {"type": kind, "slot": 0, "tracking-id": -1 if kind == "end" else 1,
@@ -141,7 +211,7 @@ with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, te
         qmp("qmp_capabilities")
         home = "The start page", 400, 520, "203446"
         wait_for(*home)
-        if sys.argv[1:]:
+        if mode == "update":
             # The display looked for an update by itself and marks the way to it.
             wait_for("The mark for an update", 624, 476, "ffc68b", 30)
             tap(486, 496)
@@ -160,6 +230,33 @@ with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, te
             sys.exit()
         # The picture comes first, then the touchscreen.
         time.sleep(1)
+        if mode == "light":
+            tap(486, 496)
+            wait_for("The settings", 260, 148, "203446")
+            tap(150, 460)
+            wait_for("The brightness", 820, 198, "7be6cf")
+            tap(366, 198)
+            wait_for("Less brightness", 820, 198, "203446")
+            tap(56, 56)
+            wait_for(*home)
+            wait_for_text("PLACE 481 116")
+            tap(200, 496)
+            # Android Auto ends after the sunset.
+            wait_for("Night mode at sunset", 956, 56, "f0f6f7", 12)
+            # Linux does not repeat the coordinates of the last tap, so take new ones.
+            tap(480, 510)
+            wait_for("The settings again", 260, 148, "203446")
+            tap(150, 460)
+            wait_for("Night brightness", 700, 198, "203446")
+            tap(938, 198)
+            wait_for("More brightness at night", 500, 198, "7be6cf")
+            tap(956, 56)
+            wait_for("The brightness by day", 700, 198, "7be6cf")
+            vm.wait(40)
+            for line in ["BEFORE SUNSET 172", "AFTER SUNSET 28", "RESTARTED 172", "NEXT NIGHT 35"]:
+                wait_for_text(line, 0)
+            print("Brightness and night mode survived a power cut and followed the sun.")
+            sys.exit()
         tap(486, 496)
         # The chosen section has a lighter background.
         for i, name in enumerate(["Android Auto", "Wi-Fi", "Sound", "Radio", "Display", "System"]):

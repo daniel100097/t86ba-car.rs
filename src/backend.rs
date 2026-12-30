@@ -1,11 +1,14 @@
 //! What the pages show and set on the display. Slow work runs in programs of
 //! its own, so that touch always answers.
+use crate::clock::Clock;
 use crate::fm::Transmitter;
 use crate::language::{Both, Language};
+use crate::light::Light;
 use crate::os::{self, Child, File};
 use crate::phone::{Phone, Receiver};
 use crate::release::Release;
 use crate::sound::{Output, Sound};
+use crate::sun::Place;
 use crate::text::{Line, Name};
 use crate::ui::{Page, Ui};
 use crate::wifi::{Job, saved_name};
@@ -13,6 +16,7 @@ use core::ffi::CStr;
 
 const SOUND: &CStr = c"/etc/car-sound";
 const BRIGHTNESS: &CStr = c"/etc/car-brightness";
+const PLACE: &CStr = c"/etc/car-place";
 const LANGUAGE: &CStr = c"/etc/car-language";
 const PHONE: &CStr = c"/etc/car-phone";
 const PROFILE: &CStr = c"/etc/car-wifi.conf";
@@ -221,6 +225,9 @@ pub struct Backend {
     update: Option<Child>,
     /// When to look for one, in seconds since the start.
     search: u32,
+    /// Asks where the display is, and when to do that next.
+    locator: Option<Child>,
+    locate: u32,
     /// Seconds until the saved network is joined.
     reconnect: Option<u8>,
     /// Levels changed, and when that was.
@@ -234,10 +241,11 @@ impl Backend {
         ui.found.mixer = mixer(&DIGITAL, Some(DIGITAL.max)).is_some();
         self.transmitter = Transmitter::find();
         self.apply(ui);
+        ui.clock = Clock::new(os::unix_time());
         if os::exists(BACKLIGHT) {
-            let mut saved = [0; 1];
-            let saved = os::read(BRIGHTNESS, &mut saved).first().copied();
-            ui.brightness = Some(saved.filter(|n| (1..=10).contains(n)).unwrap_or(9));
+            ui.light = Some(Light::from_bytes(os::read(BRIGHTNESS, &mut [0; 8])));
+            ui.place = Place::new(os::read(PLACE, &mut [0; 16])).unwrap_or_default();
+            ui.follow();
             Self::light(ui);
         }
         let mut text = [0; 32];
@@ -256,14 +264,58 @@ impl Backend {
     /// Work that is due every second. Tells whether something changed.
     pub fn second(&mut self, ui: &mut Ui, now: u32) -> bool {
         self.network(ui);
+        self.locate(ui, now);
+        // All have to run.
+        self.time(ui, now) | Self::refresh(ui) | self.phones(ui, now) | self.releases(ui, now)
+    }
+
+    /// Follows the clock and the sun, and saves what changed a moment ago. Goes
+    /// on during Android Auto.
+    fn time(&mut self, ui: &mut Ui, now: u32) -> bool {
+        let clock = Clock::new(os::unix_time());
+        let minute = clock != ui.clock;
+        ui.clock = clock;
+        let night = ui.follow();
+        if night {
+            self.brightness(ui, now);
+        }
         if self
             .unsaved
             .is_some_and(|since| now.wrapping_sub(since) >= 2)
         {
             self.save(ui);
         }
-        // All have to run.
-        Self::refresh(ui) | self.phones(ui, now) | self.releases(ui, now)
+        night || minute && matches!(ui.page, Page::Home | Page::Display)
+    }
+
+    /// Finds out once a day where the display is, if night mode needs that.
+    fn locate(&mut self, ui: &mut Ui, now: u32) {
+        if let Some(locator) = &self.locator {
+            let Some(success) = locator.poll() else {
+                return;
+            };
+            self.locator = None;
+            let found = &mut [0; 16];
+            let found = os::read(c"/tmp/car-net/place", found);
+            match Place::new(found).filter(|_| success) {
+                Some(place) if place != ui.place => {
+                    ui.place = place;
+                    os::replace(PLACE, c"/etc/car-place.next", found);
+                }
+                Some(_) => {}
+                None => self.locate = now + 10 * 60,
+            }
+        } else if now >= self.locate
+            && ui.light.is_some_and(|light| light.automatic)
+            // Certificates need the time, which comes with the network.
+            && ui.clock.is_some()
+            && ui.wifi.ip.is_some()
+            && os::private_directory(DIRECTORY)
+        {
+            let ask = c"exec car-projection place > /tmp/car-net/place 2>> /tmp/car-place.log";
+            self.locator = Child::start([c"/bin/sh", c"-c", ask]);
+            self.locate = now + 24 * 60 * 60;
+        }
     }
 
     /// Looks for a newer release once a day, and shows how far one is installed.
@@ -406,9 +458,9 @@ impl Backend {
     }
 
     fn light(ui: &Ui) {
-        let Some(level) = ui.brightness else { return };
+        let Some(light) = ui.light else { return };
         let mut text = Line::default();
-        text.number(backlight(if ui.night { 1 } else { level }));
+        text.number(backlight(light.level())).add(b"\n");
         if let Some(file) = File::open_for_both(BACKLIGHT) {
             file.write(text.bytes());
         }
@@ -421,10 +473,10 @@ impl Backend {
         if os::read(SOUND, &mut [0; 8]) != sound {
             os::replace(SOUND, c"/etc/car-sound.next", &sound);
         }
-        if let Some(level) = ui.brightness
-            && os::read(BRIGHTNESS, &mut [0; 2]) != [level]
+        if let Some(light) = ui.light.map(Light::to_bytes)
+            && os::read(BRIGHTNESS, &mut [0; 8]) != light
         {
-            os::replace(BRIGHTNESS, c"/etc/car-brightness.next", &[level]);
+            os::replace(BRIGHTNESS, c"/etc/car-brightness.next", &light);
         }
     }
 
@@ -469,7 +521,16 @@ impl Backend {
     pub fn project(&mut self, ui: &mut Ui) {
         self.release(ui);
         let session = Child::start([c"/usr/lib/car/project"]);
-        ui.phone.error = !session.is_some_and(Child::succeeds);
+        ui.phone.error = !session.is_some_and(|session| {
+            loop {
+                if let Some(success) = session.poll() {
+                    return success;
+                }
+                // The sun may set on the way.
+                self.time(ui, os::uptime());
+                os::pause(100);
+            }
+        });
         if ui.wifi.saved.is_some() {
             self.start(ui, Job::Reconnect);
         }

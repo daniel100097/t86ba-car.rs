@@ -24,6 +24,7 @@ pub mod ioctl;
 mod language;
 pub mod net;
 mod number;
+pub mod place;
 pub mod receiver;
 #[path = "../../src/scene.rs"]
 mod scene;

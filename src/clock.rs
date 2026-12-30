@@ -32,9 +32,11 @@ const MONTHS: [Both; 12] = [
     Both("February", "Februar"),
 ];
 
-/// To the minute, which is all the start page shows.
+/// To the minute, which is all the pages show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Clock {
+    /// Seconds since 1970.
+    unix: u32,
     minute: u32,
     days: u32,
 }
@@ -76,9 +78,14 @@ impl Clock {
         }
         let local = unix.checked_add(ZONE + if is_summer(unix) { 3600 } else { 0 })?;
         Some(Self {
+            unix: unix / 60 * 60,
             minute: local / 60 % 1440,
             days: local / 86_400,
         })
+    }
+
+    pub const fn unix(self) -> u32 {
+        self.unix
     }
 
     pub fn time(self) -> Line {

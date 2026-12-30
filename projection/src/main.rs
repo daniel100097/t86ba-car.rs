@@ -1,7 +1,7 @@
 use car_projection::{
     Result, audio, bluetooth,
     config::{self, Config},
-    receiver, tls, update,
+    place, receiver, tls, update,
 };
 use std::{path::PathBuf, process::ExitCode};
 
@@ -12,6 +12,7 @@ usage: car-projection            show Android Auto until it ends
        car-projection chime CARD play three notes on a sound card
        car-projection update     print the version of a newer system, if any
        car-projection update install
+       car-projection place      print where the display is, in tenths of a degree
 
 The configuration is /etc/car-projection.conf.";
 
@@ -44,6 +45,7 @@ fn main() -> ExitCode {
         ["chime", card] => audio::chime(card),
         ["update"] => update::check(),
         ["update", "install"] => update::install(),
+        ["place"] => place::print(),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);

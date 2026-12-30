@@ -1,8 +1,9 @@
 #!/bin/sh
 # Boot the exact root filesystem from system.img in QEMU before it goes to a
 # display. RAM stands in for the flash. Checks that every program can be read and
-# starts, that settings survive, that SSH has its host key, that all pages answer
-# and that an update from a web server ends up in the other slot.
+# starts, that settings survive, that SSH has its host key, that all pages answer,
+# that night mode follows the sun and that an update from a web server ends up in the
+# other slot.
 # Run it after os/board/build.
 set -eu
 cd "$(dirname "$0")/../.."
@@ -63,6 +64,7 @@ wpa_supplicant -v | grep -q wpa_supplicant || { echo "wpa_supplicant does not ru
 [ "$(readlink /lib/firmware/rtl_bt)" = /etc/car-firmware ] || { echo "No place for the Bluetooth firmware"; bad=1; }
 [ -z "$(ls -d /etc/car-ssh/* /etc/car-firmware 2>/dev/null)" ] || { echo "The image holds parts of one display"; bad=1; }
 car-projection update 2>&1 | grep -q github.com || { echo "Updates do not run"; bad=1; }
+car-projection place 2>&1 | grep -q beacondb.net || { echo "The position is not looked up"; bad=1; }
 pidof dropbear > /dev/null || { echo "SSH is not running"; bad=1; }
 grep -q ' /etc overlay ' /proc/mounts || { echo "No settings overlay"; bad=1; }
 echo ok > /etc/probe && [ "$(cat /data/etc/probe)" = ok ] || { echo "Settings are not stored"; bad=1; }
@@ -86,5 +88,8 @@ timeout 60 qemu-system-arm -machine virt -cpu cortex-a7 -m 128 -nodefaults -disp
 grep "SYSTEM OK" "$out/boot.log" || { tail -40 "$out/boot.log"; exit 1; }
 python3 -I os/board/test-ui update &
 update=$!
+python3 -I os/board/test-ui light &
+light=$!
 python3 -I os/board/test-ui
 wait $update
+wait $light

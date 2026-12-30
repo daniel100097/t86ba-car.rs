@@ -1,4 +1,4 @@
-//! Just enough HTTP to fetch a file from a public web server.
+//! Just enough HTTP to talk to a public web server.
 use crate::{Result, bad, crypto};
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned, pki_types::ServerName};
 use std::{
@@ -8,6 +8,8 @@ use std::{
     time::Duration,
 };
 
+/// Tells operators which program asks.
+const NAME: &str = concat!("car-projection/", env!("CARGO_PKG_VERSION"));
 /// Longer than a slow phone network needs.
 const PATIENCE: Duration = Duration::from_secs(20);
 /// For all headers together. GitHub sends about 5 kB.
@@ -37,6 +39,11 @@ fn split(url: &str) -> Option<(&str, &str, u16, &str)> {
 }
 
 impl Client {
+    /// For public servers, checked like in a browser.
+    pub fn internet() -> Result<Self> {
+        Self::new(webpki_roots::TLS_SERVER_ROOTS.iter().cloned().collect())
+    }
+
     pub fn new(roots: RootCertStore) -> Result<Self> {
         let config = ClientConfig::builder_with_provider(Arc::new(crypto::internet()))
             .with_protocol_versions(&[&rustls::version::TLS12])
@@ -50,12 +57,20 @@ impl Client {
     pub fn get(&self, url: &str) -> Result<Box<dyn Read>> {
         let mut url = url.to_owned();
         for _ in 0..5 {
-            match self.request(&url)? {
+            match self.request(&url, None)? {
                 Answer::Found(content) => return Ok(content),
                 Answer::Moved(next) => url = next,
             }
         }
         Err(bad("too many redirects"))
+    }
+
+    /// The answer to a question in JSON.
+    pub fn post(&self, url: &str, json: &str) -> Result<Box<dyn Read>> {
+        match self.request(url, Some(json))? {
+            Answer::Found(content) => Ok(content),
+            Answer::Moved(_) => Err(bad("the service has moved")),
+        }
     }
 
     fn connect(name: &str, port: u16) -> Result<TcpStream> {
@@ -73,15 +88,21 @@ impl Client {
         Ok(stream)
     }
 
-    fn request(&self, url: &str) -> Result<Answer> {
+    fn request(&self, url: &str, json: Option<&str>) -> Result<Answer> {
         let (host, name, port, path) = split(url).ok_or_else(|| bad("unusable address"))?;
         let server = ServerName::try_from(name.to_owned()).map_err(bad)?;
         let tls = ClientConnection::new(Arc::clone(&self.0), server).map_err(bad)?;
         let mut stream = StreamOwned::new(tls, Self::connect(name, port)?);
+        let (method, kind) = json.map_or(("GET", String::new()), |json| {
+            let length = json.len();
+            let kind = "Content-Type: application/json\r\nContent-Length: ";
+            ("POST", format!("{kind}{length}\r\n"))
+        });
+        let json = json.unwrap_or_default();
         write!(
             stream,
-            "GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: car-update\r\n\
-             Accept: */*\r\nConnection: close\r\n\r\n"
+            "{method} {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: {NAME}\r\n\
+             Accept: */*\r\nConnection: close\r\n{kind}\r\n{json}"
         )?;
         let mut reader = BufReader::new(stream).take(HEADERS);
         let mut line = String::new();

@@ -1,14 +1,14 @@
 //! Updates from a local web server, which uses another TLS library than the
 //! display and stands in for GitHub.
 #![expect(deprecated, reason = "a second TLS library, only for tests")]
-use car_projection::{https::Client, update};
+use car_projection::{https::Client, place, update};
 use rustls::{
     RootCertStore, ServerConfig, ServerConnection, StreamOwned,
     pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
 };
 use std::{
     fs,
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Read, Write},
     net::TcpListener,
     path::PathBuf,
     process::Command,
@@ -37,7 +37,11 @@ fn serve(pem: &'static [u8], answers: Answers) -> Source {
         .map(Result::unwrap)
         .collect();
     chain.truncate(1);
-    let provider = rustls::crypto::ring::default_provider();
+    let mut provider = rustls::crypto::ring::default_provider();
+    if pem == EC {
+        // BeaconDB insists on this curve.
+        provider.kx_groups = vec![rustls::crypto::ring::kx_group::SECP384R1];
+    }
     let config = ServerConfig::builder_with_provider(Arc::new(provider))
         .with_safe_default_protocol_versions()
         .unwrap()
@@ -56,7 +60,18 @@ fn serve(pem: &'static [u8], answers: Answers) -> Source {
             if stream.read_line(&mut request).is_err() {
                 continue;
             }
+            let (mut line, mut length) = (String::new(), 0);
+            while stream.read_line(&mut line).is_ok_and(|n| n > 2) {
+                if let Some(value) = line.strip_prefix("Content-Length: ") {
+                    length = value.trim().parse().unwrap();
+                }
+                line.clear();
+            }
+            let mut body = vec![0; length];
+            stream.read_exact(&mut body).unwrap();
+            // A question counts as part of the path.
             let path = request.split(' ').nth(1).unwrap_or_default();
+            let path = path.to_owned() + str::from_utf8(&body).unwrap();
             let found = answers.iter().find(|(p, ..)| *p == path);
             let missing = ("", "404 Not Found\r\n".into(), Vec::new());
             let (_, head, body) = found.unwrap_or(&missing);
@@ -190,4 +205,36 @@ fn hands_the_image_over_and_reports_progress() {
     // Fails without reading the image.
     let e = run("echo cannot open flash >&2; exit 1").unwrap_err();
     assert_eq!(e.to_string(), "cannot open flash");
+}
+
+#[test]
+fn asks_where_the_nearby_networks_are() {
+    const SCAN: &str = "bssid / frequency / signal level / flags / ssid\n\
+        02:00:00:00:00:01\t5180\t-48\t[WPA2-PSK-CCMP][ESS]\tHome \"1\"\n\
+        02:00:00:00:00:02\t2412\t-71\t[ESS]\t\n\
+        02:00:00:00:00:03\t2437\t-60\t[ESS]\tPrivate_nomap\n\
+        02:00:00:00:00\"}\t2437\t-60\t[ESS]\tBroken\n";
+    const KNOWN: &str = "/where{\"wifiAccessPoints\":[\
+        {\"macAddress\":\"02:00:00:00:00:01\",\"signalStrength\":-48},\
+        {\"macAddress\":\"02:00:00:00:00:02\",\"signalStrength\":-71}]}";
+    const UNKNOWN: &str = "/where{\"wifiAccessPoints\":[]}";
+    let ok = || "200 OK\r\n".to_owned();
+    let near = br#"{"accuracy":30,"location":{"lat":-33.86,"lng":151.2}}"#;
+    let source = serve(
+        EC,
+        vec![
+            (KNOWN, ok(), near.to_vec()),
+            (
+                UNKNOWN,
+                ok(),
+                br#"{"location":{"lat":91.0,"lng":0}}"#.to_vec(),
+            ),
+        ],
+    );
+    let service = source.releases.replace("/releases", "/where");
+    let found = place::locate(&source.client, &service, SCAN).unwrap();
+    assert_eq!(found, (-33.86, 151.2));
+    for (service, networks) in [(&*service, ""), (&source.releases, SCAN)] {
+        assert!(place::locate(&source.client, service, networks).is_err());
+    }
 }

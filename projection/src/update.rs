@@ -73,9 +73,8 @@ impl Release {
 
 impl Source {
     fn github() -> Result<Self> {
-        let roots = webpki_roots::TLS_SERVER_ROOTS.iter().cloned().collect();
         Ok(Self {
-            client: Client::new(roots)?,
+            client: Client::internet()?,
             releases: RELEASES.into(),
         })
     }

@@ -9,12 +9,14 @@ mod icons;
 mod image;
 mod input;
 mod language;
+mod light;
 mod phone;
 #[cfg(any(test, target_arch = "arm"))]
 mod pixel;
 mod release;
 mod scene;
 mod sound;
+mod sun;
 mod text;
 mod ui;
 mod view;

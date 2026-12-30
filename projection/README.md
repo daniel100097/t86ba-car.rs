@@ -12,6 +12,7 @@ An Android Auto head unit for the T86BA display on Linux 6.18: one static ARM pr
 | `car-projection chime CARD` | Plays three notes on one sound card. The launcher's Sound page uses it. |
 | `car-projection update` | Prints the version of the latest [release](../docs/linux.md#releases) if it is newer than this system. |
 | `car-projection update install` | Installs it and prints the progress in percent. |
+| `car-projection place` | Prints roughly [where the display is](../docs/linux.md#night-mode), in tenths of a degree north and east. |
 
 Three fingers held for 0.7 seconds return to the launcher. So does "exit" on the phone's screen, and two minutes without a phone.
 

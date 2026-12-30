@@ -54,6 +54,7 @@ pub fn provider() -> CryptoProvider {
 pub fn internet() -> CryptoProvider {
     CryptoProvider {
         cipher_suites: vec![EC_CHACHA20, EC_AES128, CHACHA20, AES128],
+        kx_groups: vec![&X25519, &P256, &P384],
         signature_verification_algorithms: PUBLIC,
         ..provider()
     }
@@ -472,33 +473,40 @@ impl ActiveKeyExchange for X25519Share {
     }
 }
 
-#[derive(Debug)]
-struct P256;
-struct P256Share(p256::ecdh::EphemeralSecret, Box<[u8]>);
+/// Key exchange on a NIST curve.
+macro_rules! curve {
+    ($group:ident, $share:ident, $curve:ident, $name:ident) => {
+        #[derive(Debug)]
+        struct $group;
+        struct $share($curve::ecdh::EphemeralSecret, Box<[u8]>);
 
-impl SupportedKxGroup for P256 {
-    fn start(&self) -> Result<Box<dyn ActiveKeyExchange>, Error> {
-        let secret = p256::ecdh::EphemeralSecret::generate_from_rng(&mut rng());
-        let public = secret.public_key().to_sec1_bytes();
-        Ok(Box::new(P256Share(secret, public)))
-    }
-    fn name(&self) -> NamedGroup {
-        NamedGroup::secp256r1
-    }
-}
+        impl SupportedKxGroup for $group {
+            fn start(&self) -> Result<Box<dyn ActiveKeyExchange>, Error> {
+                let secret = $curve::ecdh::EphemeralSecret::generate_from_rng(&mut rng());
+                let public = secret.public_key().to_sec1_bytes();
+                Ok(Box::new($share(secret, public)))
+            }
+            fn name(&self) -> NamedGroup {
+                NamedGroup::$name
+            }
+        }
 
-impl ActiveKeyExchange for P256Share {
-    fn complete(self: Box<Self>, peer: &[u8]) -> Result<SharedSecret, Error> {
-        let peer = p256::PublicKey::from_sec1_bytes(peer).map_err(|_| BAD_SHARE)?;
-        Ok(self.0.diffie_hellman(&peer).raw_secret_bytes()[..].into())
-    }
-    fn pub_key(&self) -> &[u8] {
-        &self.1
-    }
-    fn group(&self) -> NamedGroup {
-        NamedGroup::secp256r1
-    }
+        impl ActiveKeyExchange for $share {
+            fn complete(self: Box<Self>, peer: &[u8]) -> Result<SharedSecret, Error> {
+                let peer = $curve::PublicKey::from_sec1_bytes(peer).map_err(|_| BAD_SHARE)?;
+                Ok(self.0.diffie_hellman(&peer).raw_secret_bytes()[..].into())
+            }
+            fn pub_key(&self) -> &[u8] {
+                &self.1
+            }
+            fn group(&self) -> NamedGroup {
+                NamedGroup::$name
+            }
+        }
+    };
 }
+curve!(P256, P256Share, p256, secp256r1);
+curve!(P384, P384Share, p384, secp384r1);
 
 #[derive(Debug)]
 struct System;

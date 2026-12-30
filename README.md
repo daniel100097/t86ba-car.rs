@@ -22,7 +22,7 @@ If yours is a different one with the same chip, the [device tree](docs/linux.md#
 
 | Part | State |
 | --- | --- |
-| Display, touch, brightness | Works. In English and German. |
+| Display, touch, brightness | Works. In English and German. Night mode comes and goes with [the sun](docs/linux.md#night-mode). |
 | Android Auto, wireless | Works with a Pixel 8: 1280 × 720 at about 50 fps, scrolling and zooming. It starts by itself when the phone is nearby. You need your own [head unit certificate](projection/README.md#what-is-authenticated), none is included. |
 | Wi-Fi, Bluetooth | Work: WPA2 client, access point for the phone, pairing. |
 | Sound | The built-in speaker and the AUX socket work. |
@@ -79,7 +79,7 @@ The lints in [Cargo.toml](Cargo.toml) are strict on purpose: no panics, no unche
 | Directory | Contents |
 | --- | --- |
 | [src](src) | The interface. No standard library on the display, about 2 MB with all pictures. |
-| [projection](projection) | The Android Auto receiver, without BlueZ, libusb or a graphics toolkit. Also fetches updates. |
+| [projection](projection) | The Android Auto receiver, without BlueZ, libusb or a graphics toolkit. Also fetches updates and the position for night mode. |
 | [os/patches](os/patches) | Linux patches: [device tree](docs/linux.md#device-tree), clocks, pins, display, sound, video decoder, Bluetooth |
 | [os/loader](os/loader) | Boot loader with two system slots |
 | [os/radio](os/radio) | Wi-Fi driver and programs |

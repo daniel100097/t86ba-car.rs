@@ -125,6 +125,14 @@ Updates are not signed, so a display trusts whoever can publish releases here.
 
 A build between releases, such as `v0.2-3-g1234567`, counts as version 0.2. Without any tag it counts as older than every release.
 
+## Night mode
+
+**Settings → Display** has a brightness for the day and one for the night. With **Switch by itself**, which is on at first, the display changes between them at sunrise and sunset, also during Android Auto. A choice by hand holds until the next change. `/etc/car-brightness` keeps all of this over restarts.
+
+The times are calculated on the display, see [src/sun.rs](../src/sun.rs), and need only the clock and a rough position. [projection/src/place.rs](../projection/src/place.rs) asks [BeaconDB](https://beacondb.net) for it, a free database of Wi-Fi networks, on the first Wi-Fi connection after a start and then once a day. It sends the hardware addresses and signal strengths of the networks nearby, without their names and without those that end in `_nomap`. If BeaconDB knows none of them, it goes by the internet address. BeaconDB says that it [does not record these questions](https://beacondb.net/privacy), only the internet address in a server log for 28 days. Without **Switch by itself**, nothing is sent.
+
+`/etc/car-place` holds the last position, rounded to a tenth of a degree, for the time without internet. Until the first answer, the middle of Germany counts.
+
 ## Debug on the display
 
 The emulator cannot test drivers for the real chip. Try kernel changes from RAM first, where they cannot break the installed system:
@@ -147,6 +155,7 @@ On a running system, `./deploy/ssh/connect` opens a root shell. What to look at:
 | `/tmp/car-projection.log` | Android Auto: connections, frame rate, errors |
 | `/tmp/car-bluetooth.log` | Pairing and the search for the phone |
 | `/tmp/car-update.log` | Why an update failed |
+| `/tmp/car-place.log` | Why the position is not known |
 | `touch /etc/car-trace` | Adds every protocol message to the Android Auto log, until you remove the file |
 | `car-rs --check` | Sound levels and Wi-Fi address |
 

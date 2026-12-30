@@ -7,6 +7,7 @@ use crate::clock::Clock;
 use crate::draw::{H, W};
 use crate::input::{ABS, ABS_X, ABS_Y, BTN_TOUCH, Event, KEY, SYN, Touch};
 use crate::language::{Both, Language};
+use crate::light::Light;
 use crate::phone::Receiver;
 use crate::release::Release;
 use crate::text::Name;
@@ -23,7 +24,7 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 fn demo(ui: &mut Ui) {
     (ui.found.mixer, ui.found.transmitter) = (true, true);
     ui.sound.transmit = true;
-    ui.brightness = Some(8);
+    ui.light = Some(Light::default());
     ui.version = Name::new(b"demo");
     ui.phone.receiver = Receiver::Ready;
     ui.phone.snapshot(b"00:11:22:33:44:55");
@@ -111,6 +112,7 @@ pub fn run() -> Result<()> {
     if picture {
         // Always the same time, to compare pictures.
         ui.clock = Clock::new(1_798_490_460);
+        ui.follow();
         ui.paint(&mut frame);
         let mut out = BufWriter::new(stdout().lock());
         write!(out, "P6\n{W} {H}\n255\n")?;
@@ -129,6 +131,7 @@ pub fn run() -> Result<()> {
         let now = clock();
         dirty |= ui.clock != now;
         ui.clock = now;
+        dirty |= ui.follow();
         if let Some((x, y)) = window.get_mouse_pos(MouseMode::Discard) {
             #[expect(
                 clippy::as_conversions,
